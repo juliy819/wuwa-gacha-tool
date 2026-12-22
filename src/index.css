@@ -759,49 +759,7 @@ textarea:focus-visible:not(.glass-input) {
 /* ===== Wuthering Waves inspired resonance system ===== */
 .app-shell {
   isolation: isolate;
-  background:
-    linear-gradient(90deg, transparent 0, transparent calc(100% - 1px), rgb(255 255 255 / 0.018) calc(100% - 1px)),
-    radial-gradient(ellipse at 50% -35%, rgb(255 255 255 / 0.035), transparent 52%),
-    var(--surface-app);
-}
-
-.app-shell::before {
-  content: '';
-  position: absolute;
-  inset: 48px 0 25px;
-  z-index: -1;
-  pointer-events: none;
-  background-image:
-    url('./assets/resonance-contours.png'),
-    linear-gradient(rgba(226, 235, 229, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(226, 235, 229, 0.014) 1px, transparent 1px);
-  background-position: 82% 28%, 0 0, 0 0;
-  background-size: 820px 820px, 64px 64px, 64px 64px;
-  background-repeat: no-repeat, repeat, repeat;
-  background-blend-mode: soft-light, normal, normal;
-  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.6), transparent 72%);
-  animation: appContourDrift 28s ease-in-out infinite alternate;
-  animation-play-state: var(--ambient-play-state);
-}
-
-@keyframes appContourDrift {
-  from { background-position: 82% 28%, 0 0, 0 0; }
-  to { background-position: 77% 34%, 16px 10px, 16px 10px; }
-}
-
-.app-shell::after {
-  content: '';
-  position: absolute;
-  inset: 48px 0 25px;
-  z-index: -1;
-  pointer-events: none;
-  background: repeating-radial-gradient(
-    ellipse at 66% 108%,
-    transparent 0 58px,
-    rgba(212, 212, 212, 0.018) 59px,
-    transparent 60px 82px
-  );
-  mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.75), transparent 76%);
+  background: var(--surface-app);
 }
 
 .app-resonance-pulse {
@@ -1514,7 +1472,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 .resonance-panel {
   position: relative;
   isolation: isolate;
-  background: linear-gradient(145deg, rgba(39, 39, 39, 0.98), rgba(33, 33, 33, 0.98));
+  background: rgba(36, 36, 36, 0.98);
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 4px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.018);
@@ -1538,7 +1496,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
   border: 1px solid rgba(255, 255, 255, 0.065);
   border-radius: 5px;
 }
-.resonance-metrics > * { background: linear-gradient(150deg, #292929, #242424); }
+.resonance-metrics > * { background: #262626; }
 .summary-metric {
   position: relative;
   overflow: hidden;
@@ -1807,9 +1765,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
   padding: 18px 24px;
   overflow: hidden;
   border-bottom: 1px solid rgba(212, 212, 212, 0.1);
-  background:
-    url('./assets/resonance-contours.png') 48% 44% / 720px 720px,
-    linear-gradient(105deg, rgba(31, 35, 33, 0.99), rgba(27, 29, 28, 0.98));
+  background: rgb(29 32 30 / 0.99);
 }
 .analysis-hero::before {
   content: '';
@@ -1857,9 +1813,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
   overflow-x: hidden;
   overflow-y: auto;
   border-right: 1px solid rgba(255, 255, 255, 0.055);
-  background:
-    url('./assets/resonance-contours.png') 68% 16% / 640px 640px,
-    linear-gradient(180deg, rgba(38, 38, 38, 0.97), rgba(31, 31, 31, 0.97));
+  background: rgb(34 34 34 / 0.97);
 }
 .analysis-sidebar-summary { padding: 17px 18px 15px; border-bottom: 1px solid rgba(255, 255, 255, 0.055); }
 .analysis-sidebar-summary span { display: block; color: #7f8883; font-size: 10px; }
@@ -1922,7 +1876,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 .analysis-featured-section {
   border: 1px solid rgba(255, 255, 255, 0.065);
   border-radius: 4px;
-  background: linear-gradient(145deg, rgba(39, 39, 39, 0.98), rgba(33, 33, 33, 0.98));
+  background: rgba(36, 36, 36, 0.98);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.018);
 }
 .analysis-pool-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding: 16px 18px 13px; }
@@ -2093,9 +2047,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 .analysis-featured-section {
   overflow: hidden;
   border-color: rgba(216, 189, 132, 0.16);
-  background:
-    url('./assets/resonance-contours.png') 88% 12% / 680px 680px,
-    rgba(37, 38, 35, 0.88);
+  background: rgba(37, 38, 35, 0.88);
 }
 .analysis-featured-heading { display: flex; justify-content: space-between; gap: 28px; padding: 18px 20px 15px; border-bottom: 1px solid rgba(216, 189, 132, 0.11); }
 .analysis-featured-heading p { max-width: 760px; margin-top: 7px; color: #858b87; font-size: 10px; line-height: 1.6; }
@@ -2182,9 +2134,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 .records-workbench { border-top: 1px solid rgba(255, 255, 255, 0.045); }
 .records-sidebar {
   overflow-x: hidden;
-  background:
-    url('./assets/resonance-contours.png') 78% 15% / 680px 680px,
-    linear-gradient(180deg, rgba(38, 38, 38, 0.97), rgba(31, 31, 31, 0.97));
+  background: rgb(34 34 34 / 0.97);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
 }
 .pool-filter { z-index: 1; border-radius: 3px; overflow: hidden; }
@@ -2530,10 +2480,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 @keyframes settingsDataOrbit { to { transform: rotate(360deg); } }
 
 .resonance-modal {
-  background:
-    url('./assets/resonance-contours.png') 72% 42% / 760px 760px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.022), transparent 16%, transparent 84%, rgba(255, 255, 255, 0.012)),
-    #262626 !important;
+  background: #262626 !important;
   border-radius: 5px;
   clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
 }
@@ -2671,10 +2618,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
   inset: 0;
   z-index: -1;
   pointer-events: none;
-  background:
-    url('./assets/resonance-contours.png') 72% 42% / 760px 760px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.022), transparent 16%, transparent 84%, rgba(255, 255, 255, 0.012)),
-    #262626;
+  background: #262626;
   border: 1px solid rgba(255, 255, 255, 0.08);
   clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
   filter: drop-shadow(0 24px 40px rgba(0, 0, 0, 0.4));
@@ -2692,7 +2636,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 
 .app-status-bar {
   min-height: 25px;
-  background: linear-gradient(180deg, #1a1a1a, #161616);
+  background: #181818;
   border-top: 1px solid rgba(255, 255, 255, 0.05);
   box-shadow: inset 110px 1px 0 -109px rgba(212, 212, 212, 0.28);
 }
@@ -2773,7 +2717,6 @@ tr.record-target-highlight > td {
   .resonance-field-primary-gold,
   .resonance-field-string,
   .resonance-field-orbit,
-  .app-shell::before,
   .app-navbar::before,
   /* 导航与状态指示 */
   .navbar-scan-line,
