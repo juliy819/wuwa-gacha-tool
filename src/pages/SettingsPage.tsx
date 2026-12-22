@@ -25,6 +25,7 @@ import { useUiFeedback } from '../hooks/useUiFeedback';
 import { playUiFeedback } from '../lib/uiFeedback';
 import { gachaApi } from '../services/tauri-api';
 import { useGachaStore } from '../store/useGachaStore';
+import { useResourcePackStore } from '../store/useResourcePackStore';
 import { displayPath, displaySensitiveText, displayUid, SHARE_MODE, shareSafeFileToken } from '../lib/shareMode';
 import { daysSince, formatDownloadSpeed, formatMegabytes, formatRemainingTime, getSyncFreshness, SYNC_DANGER_DAYS, SYNC_WARN_DAYS, type SyncFreshness } from '../lib/utils';
 import type {
@@ -34,8 +35,7 @@ import type {
   OneDriveStatus,
   OneDriveSyncResult,
   PoolBoundaryStatus,
-  RecordSummary,
-  ResourcePackStatus
+  RecordSummary
 } from '../types';
 
 type DeleteTarget = { playerId: string | null };
@@ -49,16 +49,6 @@ type SyncConflict = { playerId: string; kind: 'first-connect' | 'both-changed' }
 
 // Directory checks are stable for the lifetime of the app. Keep them across route remounts.
 const gameDirValidationCache = new Map<string, GameDirValidation>();
-
-/*
- * 资源包状态轮询节奏。
- *
- * 下载中需要高频刷新才能让进度条走得顺；但绝大多数时间资源包是装好且不变的，
- * 原先无条件每 500ms 调一次 Tauri command，只要停在设置页就一直空转。
- * 这里改成按是否在下载切换节奏，并在窗口不可见时完全停下。
- */
-const RESOURCE_PACK_POLL_ACTIVE_MS = 500;
-const RESOURCE_PACK_POLL_IDLE_MS = 5000;
 
 // 去除 release notes 末尾由模板自动生成的下载提示和自动生成标记
 // 这些内容在 GitHub Release 页面有意义，但出现在更新弹窗中不合适
@@ -201,11 +191,10 @@ export default function SettingsPage() {
   // 安装包下载的实时体积/速率，用于在更新弹窗里显示 MB/s 和剩余时间。
   const [updateDownload, setUpdateDownload] = useState<{ downloaded: number; total: number; speed: number } | null>(null);
   const [appVersion, setAppVersion] = useState('');
-  const [resourcePack, setResourcePack] = useState<ResourcePackStatus | null>(null);
-  const [resourcePackBusy, setResourcePackBusy] = useState(false);
-  // 供轮询循环同步读取：用户刚点下载时立刻切到高频，不必等下一轮状态回包。
-  const resourcePackBusyRef = useRef(false);
-  const pokeResourcePackPollRef = useRef<() => void>(() => {});
+  // 资源包状态由全局 store 维护：任意页面都能看到后台下载，这里只负责展示与手动触发。
+  const resourcePack = useResourcePackStore((state) => state.status);
+  const resourcePackBusy = useResourcePackStore((state) => state.busy);
+  const refreshResourcePack = useResourcePackStore((state) => state.refresh);
   const [downloadProxy, setDownloadProxy] = useState<string | null>(null);
   const [downloadProxyPresets, setDownloadProxyPresets] = useState<DownloadProxyPreset[]>([]);
   const [downloadProxyCustom, setDownloadProxyCustom] = useState('');
@@ -228,51 +217,6 @@ export default function SettingsPage() {
       setExpandedVersions(getDefaultExpanded(history, devMock.mockCurrentVersion));
     }
   }, [devMock.mockUpdate, devMock.mockCurrentVersion]);
-
-  useEffect(() => {
-    let cancelled = false;
-    let timer: number | null = null;
-
-    const schedule = (delay: number) => {
-      if (cancelled) return;
-      timer = window.setTimeout(() => void refreshStatus(), delay);
-    };
-
-    const refreshStatus = async () => {
-      if (cancelled) return;
-      // 窗口不可见时不发请求，交给 visibilitychange 唤醒后立刻补一次。
-      if (document.visibilityState === 'hidden') {
-        schedule(RESOURCE_PACK_POLL_IDLE_MS);
-        return;
-      }
-      let downloading = resourcePackBusyRef.current;
-      try {
-        const status = await gachaApi.getResourcePackStatus();
-        if (cancelled) return;
-        setResourcePack(status);
-        downloading = downloading || status.in_progress === true;
-      } catch {
-        // Browser preview and app shutdown can make the command unavailable.
-      }
-      schedule(downloading ? RESOURCE_PACK_POLL_ACTIVE_MS : RESOURCE_PACK_POLL_IDLE_MS);
-    };
-
-    const poke = () => {
-      if (cancelled || document.visibilityState === 'hidden') return;
-      if (timer !== null) window.clearTimeout(timer);
-      void refreshStatus();
-    };
-    pokeResourcePackPollRef.current = poke;
-
-    void refreshStatus();
-    document.addEventListener('visibilitychange', poke);
-    return () => {
-      cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', poke);
-      pokeResourcePackPollRef.current = () => {};
-    };
-  }, []);
 
   useEffect(() => {
     gachaApi.getOneDriveStatus().then(setOneDriveStatus).catch(() => {});
@@ -847,25 +791,13 @@ export default function SettingsPage() {
 
   const handleRefreshResourcePack = async () => {
     if (resourcePackBusy || resourcePack?.in_progress) return;
-    setResourcePackBusy(true);
-    resourcePackBusyRef.current = true;
-    // 立刻拉起一次高频轮询，让进度条从按下的那一刻就开始动。
-    pokeResourcePackPollRef.current();
     try {
-      const status = await gachaApi.refreshResourcePack();
-      setResourcePack(status);
+      const status = await refreshResourcePack();
+      if (!status) return;
       addToast('success', status.installed ? '资源包已更新并可用' : '资源包检查完成');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      try {
-        setResourcePack(await gachaApi.getResourcePackStatus());
-      } catch {
-        setResourcePack((current) => current ? { ...current, last_error: message } : current);
-      }
       addToast('error', `资源包下载失败：${message}`);
-    } finally {
-      setResourcePackBusy(false);
-      resourcePackBusyRef.current = false;
     }
   };
 
@@ -882,6 +814,17 @@ export default function SettingsPage() {
     : resourcePack?.installed
       ? '检查更新'
       : '下载资源包';
+  // 下载前就能从清单里算出这次的成本：增量约 0.5MB，整包约 19MB。
+  const resourcePackPhaseLabel = resourcePack?.phase === 'delta'
+    ? '增量包'
+    : resourcePack?.phase === 'archive'
+      ? '资源包'
+      : '清单';
+  const resourcePackPhaseText = resourcePack?.phase === 'delta'
+    ? '正在下载增量包'
+    : resourcePack?.phase === 'archive'
+      ? '正在下载资源包'
+      : '正在获取资源包清单';
 
   const applyDownloadProxy = async (proxy: string | null) => {
     if (downloadProxySaving) return;
@@ -1160,7 +1103,7 @@ export default function SettingsPage() {
                 <div className="mt-3 flex items-center gap-2 text-[11px]">
                   {resourcePackDownloading ? (
                     <><LoaderCircle size={13} className="animate-spin text-wave" /><span
-                      className="text-wave">{resourcePack?.phase === 'archive' ? '正在下载资源包' : '正在获取资源包清单'}{resourcePack?.proxy ? ` · ${resourcePack.proxy}` : ''}</span></>
+                      className="text-wave">{resourcePackPhaseText}{resourcePack?.proxy ? ` · ${resourcePack.proxy}` : ''}</span></>
                   ) : resourcePack?.last_error ? (
                     <><ResonanceIcon kind="error" size={13} className="text-[#d99a9a]" /><span
                       className="text-[#d99a9a]">{resourcePack.installed ? '资源包更新失败，本地版本仍可用' : '资源包下载失败，可手动重试'}</span></>
@@ -1179,22 +1122,25 @@ export default function SettingsPage() {
                 {resourcePackDownloading && (
                   <div className="mt-2">
                     <div className="flex justify-between text-[10px] text-wave">
-                      <span>{resourcePack?.phase === 'archive' ? '资源包' : '清单'}</span>
+                      <span>{resourcePackPhaseLabel}</span>
                       <span>{resourcePackPercent === null ? '准备中' : `${resourcePackPercent}%`}</span>
                     </div>
                     <div className="mt-1 h-1.5 overflow-hidden bg-white/[0.08]">
                       <div className="h-full bg-[#8fc8be] transition-[width] duration-200"
                            style={{ width: resourcePackPercent === null ? '8%' : `${resourcePackPercent}%` }} />
                     </div>
-                    {resourcePack?.total !== null && resourcePack?.total !== undefined && resourcePack.total >= 1024 * 1024 && (
+                    {/* 增量包只有 0.5MB 量级，不能再用"超过 1MB 才显示体积"的门槛。 */}
+                    {resourcePack?.total || resourcePack?.planned_total ? (
                       <div className="mt-1 flex justify-between gap-3 text-[10px] tabular-nums text-wave">
                         <span>
-                          {formatMegabytes(resourcePack.downloaded)} / {formatMegabytes(resourcePack.total)}
+                          {resourcePack.total
+                            ? `${formatMegabytes(resourcePack.downloaded)} / ${formatMegabytes(resourcePack.total)}`
+                            : `约 ${formatMegabytes(resourcePack.planned_total ?? 0)}`}
                           {resourcePackSpeed ? ` · ${formatDownloadSpeed(resourcePackSpeed)}` : ''}
                         </span>
                         <span>{resourcePackEta === null ? '估算剩余时间…' : `剩余约 ${formatRemainingTime(resourcePackEta)}`}</span>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 )}
 

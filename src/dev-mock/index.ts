@@ -17,8 +17,11 @@
  *
  * 当前可用 mock：
  *   - useDevMockUpdatePreview — 更新公告多版本展示预览
+ *   - useDevMockImportConflictPreview — 官方导入冲突弹窗预览
+ *   - useDevMockResourcePackPreview — 资源包悬浮下载进度预览
  */
 
 export { useDevMockUpdatePreview } from './update-preview';
 export type { UpdateHistoryEntry } from './update-preview';
 export { useDevMockImportConflictPreview } from './import-conflict-preview';
+export { useDevMockResourcePackPreview } from './resource-pack-preview';

@@ -7,11 +7,13 @@ import StatusBar from './components/StatusBar';
 import ResonancePulseLayer from './components/ResonancePulseLayer';
 import ImportSummaryPanel from './components/ImportSummaryPanel';
 import OfficialImportConflictDialog from './components/OfficialImportConflictDialog';
+import ResourcePackIndicator from './components/ResourcePackIndicator';
 import Home from './pages/Home';
 import OcrImportPage from './pages/OcrImportPage';
 import { useGachaStore } from './store/useGachaStore';
 import { useUpdateStore } from './store/useUpdateStore';
-import { useDevMockImportConflictPreview } from './dev-mock';
+import { useResourcePackStore } from './store/useResourcePackStore';
+import { useDevMockImportConflictPreview, useDevMockResourcePackPreview } from './dev-mock';
 
 const RecordsPage = lazy(() => import('./pages/RecordsPage'));
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage'));
@@ -52,11 +54,14 @@ export default function App() {
   const fetchSettings = useGachaStore((state) => state.fetchSettings);
   const autoCheckUpdate = useUpdateStore(s => s.autoCheck);
   useDevMockImportConflictPreview(window.location.search);
+  useDevMockResourcePackPreview(window.location.search);
 
   useEffect(() => {
     fetchSettings();
     fetchPools();
     fetchSummaries().catch(() => {});
+    // 资源包在任意页面都可能后台下载，状态从启动起就由全局 store 维护。
+    useResourcePackStore.getState().startPolling();
     // Keep network/TLS work outside the first-screen animation window.
     const timer = window.setTimeout(() => { autoCheckUpdate(); }, 8000);
     return () => window.clearTimeout(timer);
@@ -73,6 +78,7 @@ export default function App() {
           </main>
           <ImportSummaryPanel />
           <OfficialImportConflictDialog />
+          <ResourcePackIndicator />
           <Toast messages={toastMessages} onRemove={removeToast} />
           <StatusBar />
         </div>

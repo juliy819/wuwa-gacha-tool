@@ -12,6 +12,9 @@ use tauri::State;
 const RESOURCE_MANIFEST_URL: &str = "https://github.com/juliy819/wuwa-gacha-tool-resources/releases/latest/download/resource-manifest.json";
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+/// 增量包只应包含本版本变化的素材，体积远小于整包；上限留出足够余量，
+/// 但一旦超过就说明清单出了问题，宁可回退整包也不按声明大小无节制下载。
+const MAX_DELTA_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CATALOG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ICON_BYTES: u64 = 2 * 1024 * 1024;
@@ -46,12 +49,36 @@ fn download_client() -> &'static reqwest::Client {
     })
 }
 
+/// 从一个已知版本升级到当前版本所需的增量包。
+///
+/// 资源包每次发版只新增少量图标和立绘，整包 19MB 里绝大部分是上一版就有的内容。
+/// 生产端为最近一次发布生成增量包，客户端本地 `catalog.json` 的 SHA-256 命中
+/// `from` 时只需下载这一个约 0.5MB 的小包；命中不了（跨版本太多或本地被改动）
+/// 就退回整包，行为与旧版本一致。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+struct ResourceDelta {
+    /// 该增量包基于哪个 `catalog_sha256` 的版本生成。
+    from: String,
+    url: String,
+    sha256: String,
+    size: u64,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 struct ResourceManifest {
     schema: u32,
     archive_url: String,
     archive_sha256: String,
     archive_size: u64,
+    /// 当前资源内容指纹（`catalog.json` 的 SHA-256）。
+    ///
+    /// 旧版清单没有该字段，因此这里是可选的：缺失时沿用"整包 SHA-256 相同即最新"
+    /// 的旧判定，旧客户端读到该字段也只会忽略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_sha256: Option<String>,
+    /// 可用的增量包列表。旧客户端忽略它继续整包下载。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deltas: Vec<ResourceDelta>,
 }
 
 pub(crate) async fn refresh(state: &AppState) -> Result<(), String> {
@@ -79,6 +106,8 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), String> {
             progress.total = None;
             progress.proxy = None;
             progress.speed_bps = None;
+            progress.mode = None;
+            progress.planned_total = None;
         });
         let result = refresh_inner(
             // 大文件下载用专用客户端：共享的 state.http 有 20s 的整请求总时限，
@@ -122,6 +151,10 @@ pub(crate) struct ResourcePackStatus {
     pub total: Option<u64>,
     pub proxy: Option<String>,
     pub speed_bps: Option<f64>,
+    /// 本次采用的更新方式：`delta`（增量）或 `archive`（整包）。尚未决定时为 null。
+    pub mode: Option<String>,
+    /// 本次计划下载的字节数。下载响应头到达前界面用它显示"约 X MB"。
+    pub planned_total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -133,6 +166,8 @@ pub struct ResourcePackProgress {
     pub proxy: Option<String>,
     /// 平滑后的下载速率（字节/秒）；界面用它算 MB/s 和剩余时间。
     pub speed_bps: Option<f64>,
+    pub mode: Option<String>,
+    pub planned_total: Option<u64>,
 }
 
 #[tauri::command]
@@ -163,6 +198,8 @@ pub(crate) async fn get_resource_pack_status(
         total: progress.total,
         proxy: progress.proxy,
         speed_bps: progress.speed_bps,
+        mode: progress.mode,
+        planned_total: progress.planned_total,
     })
 }
 
@@ -190,17 +227,61 @@ async fn refresh_inner(
         generation,
     )
     .await?;
-    let manifest: ResourceManifest = serde_json::from_slice(&manifest_bytes)
+    let mut manifest: ResourceManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|error| format!("资源包清单无效: {error}"))?;
     validate_manifest(&manifest)?;
+    // 增量包只用来省流量，不符合白名单或校验格式的条目直接丢弃：
+    // 丢弃后最坏情况是走整包，而不是因为清单里一条坏数据让整个更新失败。
+    manifest.deltas.retain(|delta| match validate_delta(delta) {
+        Ok(()) => true,
+        Err(error) => {
+            log::warn!(
+                target: "app::resource_pack",
+                "event=delta_ignored error={}",
+                crate::logging::sanitize_message(&error)
+            );
+            false
+        }
+    });
 
-    if load_installed_manifest(asset_dir).as_ref() == Some(&manifest)
-        && load_catalog(asset_dir)?.is_some()
-    {
+    // 本地指纹用磁盘上的 catalog.json 现算，不依赖已安装 manifest 里是否存了这个字段，
+    // 因此旧版本客户端装下的资源包也能直接参与增量判断。
+    let local_catalog_sha256 = local_catalog_sha256(asset_dir);
+    let installed = load_catalog(asset_dir)?.is_some();
+    if installed && is_already_current(asset_dir, &manifest, local_catalog_sha256.as_deref()) {
         log::debug!(target: "app::resource_pack", "event=already_current sha256={}", manifest.archive_sha256);
         return Ok(());
     }
 
+    if let Some(delta) = select_delta(&manifest, local_catalog_sha256.as_deref()) {
+        update_progress(progress, |value| {
+            value.mode = Some("delta".to_string());
+            value.planned_total = Some(delta.size);
+        });
+        match apply_delta(client, asset_dir, &manifest, delta, progress, generation).await {
+            Ok(()) => {
+                log::info!(
+                    target: "app::resource_pack",
+                    "event=delta_installed from={} bytes={}",
+                    delta.from,
+                    delta.size
+                );
+                return Ok(());
+            }
+            Err(error) if error == crate::download_proxy::SWITCHED => return Err(error),
+            // 增量只是省流量：任何一步不可信都退回整包，最终结果与旧版本一致。
+            Err(error) => log::warn!(
+                target: "app::resource_pack",
+                "event=delta_failed_fallback_archive error={}",
+                crate::logging::sanitize_message(&error)
+            ),
+        }
+    }
+
+    update_progress(progress, |value| {
+        value.mode = Some("archive".to_string());
+        value.planned_total = Some(manifest.archive_size);
+    });
     let archive = fetch_github_bytes(
         client,
         &manifest.archive_url,
@@ -250,6 +331,49 @@ pub(crate) fn load_catalog(asset_dir: &Path) -> Result<Option<AssetCatalog>, Str
     Ok(Some(catalog))
 }
 
+/// 本地已安装资源的内容指纹：直接对磁盘上的 `catalog.json` 取 SHA-256。
+///
+/// 生产端用同一个值作为 `catalog_sha256` 和增量包的 `from`，因此这里必须是
+/// "文件原始字节的哈希"，不能改用重新序列化后的内容。
+fn local_catalog_sha256(asset_dir: &Path) -> Option<String> {
+    let path = asset_dir
+        .join(crate::paths::RESOURCE_PACK_DIR_NAME)
+        .join(crate::paths::CATALOG_FILENAME);
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_CATALOG_BYTES {
+        return None;
+    }
+    Some(sha256_hex(&bytes))
+}
+
+/// 挑出与本地内容指纹匹配的增量包；没有指纹或没有匹配项时返回 `None`，
+/// 调用方据此回退整包。
+fn select_delta<'a>(
+    manifest: &'a ResourceManifest,
+    local_catalog_sha256: Option<&str>,
+) -> Option<&'a ResourceDelta> {
+    let local = local_catalog_sha256?;
+    manifest
+        .deltas
+        .iter()
+        .find(|delta| delta.from.eq_ignore_ascii_case(local))
+}
+
+fn is_already_current(
+    asset_dir: &Path,
+    manifest: &ResourceManifest,
+    local_catalog_sha256: Option<&str>,
+) -> bool {
+    match manifest.catalog_sha256.as_deref() {
+        // 内容指纹相同就是最新，与整包压缩产物的哈希或增量包列表无关。
+        Some(remote) => {
+            local_catalog_sha256.is_some_and(|local| local.eq_ignore_ascii_case(remote))
+        }
+        // 旧版清单没有内容指纹，只能沿用"整包声明完全相同即最新"。
+        None => load_installed_manifest(asset_dir).as_ref() == Some(manifest),
+    }
+}
+
 fn install_archive(
     asset_dir: &Path,
     manifest: &ResourceManifest,
@@ -257,10 +381,7 @@ fn install_archive(
 ) -> Result<(), String> {
     std::fs::create_dir_all(asset_dir).map_err(|error| format!("创建素材目录失败: {error}"))?;
     let staging = asset_dir.join(crate::paths::RESOURCE_PACK_STAGING_DIR_NAME);
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging)
-            .map_err(|error| format!("清理资源包临时目录失败: {error}"))?;
-    }
+    remove_dir_all_resilient(&staging)?;
     std::fs::create_dir_all(&staging)
         .map_err(|error| format!("创建资源包临时目录失败: {error}"))?;
 
@@ -311,8 +432,170 @@ fn install_archive(
         atomic_write_replace(&metadata_dir.join(crate::paths::MANIFEST_FILENAME), &manifest_bytes)
     })();
 
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = remove_dir_all_resilient(&staging);
     result
+}
+
+async fn apply_delta(
+    client: &reqwest::Client,
+    asset_dir: &Path,
+    manifest: &ResourceManifest,
+    delta: &ResourceDelta,
+    progress: &std::sync::Mutex<ResourcePackProgress>,
+    generation: u64,
+) -> Result<(), String> {
+    let payload = fetch_github_bytes(
+        client,
+        &delta.url,
+        delta.size,
+        progress,
+        "delta",
+        Some(&delta.sha256),
+        generation,
+    )
+    .await?;
+    if payload.len() as u64 != delta.size {
+        return Err(format!(
+            "增量包大小校验失败: expected={}, actual={}",
+            delta.size,
+            payload.len()
+        ));
+    }
+    install_delta(asset_dir, manifest, &payload)
+}
+
+/// 把增量包合并进已安装资源。
+///
+/// 解压与路径白名单与整包安装完全共用；额外要求增量包内每个素材都被新的
+/// `catalog.json` 声明，合并后再按完整 catalog 校验一次，避免"只装了一半"
+/// 被当成有效状态。
+fn install_delta(
+    asset_dir: &Path,
+    manifest: &ResourceManifest,
+    payload: &[u8],
+) -> Result<(), String> {
+    std::fs::create_dir_all(asset_dir).map_err(|error| format!("创建素材目录失败: {error}"))?;
+    let staging = asset_dir.join(crate::paths::RESOURCE_PACK_STAGING_DIR_NAME);
+    remove_dir_all_resilient(&staging)?;
+    std::fs::create_dir_all(&staging)
+        .map_err(|error| format!("创建资源包临时目录失败: {error}"))?;
+
+    let result = (|| {
+        extract_archive(payload, &staging)?;
+        let catalog_bytes = std::fs::read(staging.join(crate::paths::CATALOG_FILENAME))
+            .map_err(|error| format!("增量包缺少 catalog.json: {error}"))?;
+        if catalog_bytes.is_empty() || catalog_bytes.len() as u64 > MAX_CATALOG_BYTES {
+            return Err("增量包 catalog.json 大小异常".to_string());
+        }
+        let catalog: AssetCatalog = serde_json::from_slice(&catalog_bytes)
+            .map_err(|error| format!("增量包 catalog.json 无效: {error}"))?;
+        validate_catalog_shape(&catalog)?;
+
+        let icons_dir = asset_dir.join(crate::paths::ICONS_DIR_NAME);
+        std::fs::create_dir_all(&icons_dir)
+            .map_err(|error| format!("创建统一图片目录失败: {error}"))?;
+        let portraits_dir = asset_dir.join(crate::paths::PORTRAITS_DIR_NAME);
+        std::fs::create_dir_all(&portraits_dir)
+            .map_err(|error| format!("创建角色立绘目录失败: {error}"))?;
+
+        merge_delta_assets(
+            &staging.join(crate::paths::ICONS_DIR_NAME),
+            &icons_dir,
+            &catalog.icons,
+            MAX_ICON_BYTES,
+        )?;
+        merge_delta_assets(
+            &staging.join(crate::paths::PORTRAITS_DIR_NAME),
+            &portraits_dir,
+            &catalog.portraits,
+            MAX_PORTRAIT_BYTES,
+        )?;
+        cleanup_legacy_icons(&icons_dir, catalog.icons.keys().copied())?;
+        // 未变化的素材仍在本地，增量只补变化的部分；合并后必须整体满足新 catalog，
+        // 缺任何一个都说明这份增量不适用于当前安装，交回上层回退整包。
+        validate_staged_pack(&catalog, asset_dir)?;
+
+        let metadata_dir = asset_dir.join(crate::paths::RESOURCE_PACK_DIR_NAME);
+        std::fs::create_dir_all(&metadata_dir)
+            .map_err(|error| format!("创建资源包状态目录失败: {error}"))?;
+        atomic_write_replace(
+            &metadata_dir.join(crate::paths::CATALOG_FILENAME),
+            &catalog_bytes,
+        )?;
+        let manifest_bytes =
+            serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
+        atomic_write_replace(
+            &metadata_dir.join(crate::paths::MANIFEST_FILENAME),
+            &manifest_bytes,
+        )
+    })();
+
+    let _ = remove_dir_all_resilient(&staging);
+    result
+}
+
+/// 逐个把增量包里的素材写入统一目录；未在 catalog 中声明的文件一律拒绝，
+/// 避免增量包成为绕过资源目录校验的额外写入口。
+fn merge_delta_assets(
+    staging_dir: &Path,
+    target_dir: &Path,
+    declared: &std::collections::HashMap<i64, String>,
+    limit: u64,
+) -> Result<(), String> {
+    let entries = match std::fs::read_dir(staging_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("读取增量包素材目录失败: {error}")),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(id_text) = name.strip_suffix(".webp") else {
+            continue;
+        };
+        let id: i64 = id_text
+            .parse()
+            .map_err(|_| format!("增量包素材文件名无效: {name}"))?;
+        if !declared.contains_key(&id) {
+            return Err(format!("增量包包含 catalog 未声明的素材: {name}"));
+        }
+        let bytes = std::fs::read(entry.path())
+            .map_err(|error| format!("读取增量素材 {name} 失败: {error}"))?;
+        if bytes.len() as u64 > limit || !is_webp(&bytes) {
+            return Err(format!("增量素材 {name} 无效"));
+        }
+        atomic_write_replace(&target_dir.join(&name), &bytes)?;
+    }
+    Ok(())
+}
+
+/// 删除目录，带少量重试。
+///
+/// Windows 上刚写入的文件可能被索引或安全软件短暂占用，直接 `remove_dir_all`
+/// 会偶发 `ERROR_DIR_NOT_EMPTY`。资源包安装本来就会在下次开始时重试清理，
+/// 但若把这种瞬时占用当成永久失败，用户会看到一次本可自愈的更新失败。
+fn remove_dir_all_resilient(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "清理资源包临时目录失败: {}",
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    ))
 }
 
 fn cleanup_legacy_icons(
@@ -467,6 +750,10 @@ fn validate_manifest(manifest: &ResourceManifest) -> Result<(), String> {
         || manifest.archive_size == 0
         || manifest.archive_size > MAX_ARCHIVE_BYTES
         || !is_sha256(&manifest.archive_sha256)
+        || manifest
+            .catalog_sha256
+            .as_deref()
+            .is_some_and(|value| !is_sha256(value))
     {
         return Err("资源包清单校验信息无效".to_string());
     }
@@ -481,6 +768,32 @@ fn validate_manifest(manifest: &ResourceManifest) -> Result<(), String> {
         || parsed.fragment().is_some()
     {
         return Err("资源包下载地址不在允许范围内".to_string());
+    }
+    Ok(())
+}
+
+/// 增量包条目校验：只接受本仓库 Release 下的 `resource-pack-delta-*.zip`，
+/// 大小、`from` 与 SHA-256 都必须成立，否则该条目在下载前就被丢弃。
+fn validate_delta(delta: &ResourceDelta) -> Result<(), String> {
+    if delta.size == 0
+        || delta.size > MAX_DELTA_BYTES
+        || !is_sha256(&delta.sha256)
+        || !is_sha256(&delta.from)
+    {
+        return Err("增量包校验信息无效".to_string());
+    }
+    let parsed = url::Url::parse(&delta.url).map_err(|_| "增量包下载地址无效".to_string())?;
+    let path = parsed.path();
+    let file = path.rsplit('/').next().unwrap_or_default();
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("github.com")
+        || !path.starts_with("/juliy819/wuwa-gacha-tool-resources/releases/download/resources-")
+        || !file.starts_with("resource-pack-delta-")
+        || !file.ends_with(".zip")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("增量包下载地址不在允许范围内".to_string());
     }
     Ok(())
 }
@@ -831,7 +1144,81 @@ mod tests {
             archive_url: "https://github.com/juliy819/wuwa-gacha-tool-resources/releases/download/resources-1/resource-pack.zip".to_string(),
             archive_sha256: sha256_hex(archive),
             archive_size: archive.len() as u64,
+            catalog_sha256: None,
+            deltas: Vec::new(),
         }
+    }
+
+    fn delta_for(from: String, payload: &[u8]) -> ResourceDelta {
+        ResourceDelta {
+            from,
+            url: "https://github.com/juliy819/wuwa-gacha-tool-resources/releases/download/resources-1/resource-pack-delta-from-aaaaaaaa.zip".to_string(),
+            sha256: sha256_hex(payload),
+            size: payload.len() as u64,
+        }
+    }
+
+    fn zip_entries(
+        catalog: &AssetCatalog,
+        icons: &[(i64, Vec<u8>)],
+        portraits: &[(i64, Vec<u8>)],
+    ) -> Vec<u8> {
+        let mut output = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut output);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(
+                format!(
+                    "{}/{}",
+                    crate::paths::RESOURCE_PACK_DIR_NAME,
+                    crate::paths::CATALOG_FILENAME
+                ),
+                options,
+            )
+            .unwrap();
+            zip.write_all(&serde_json::to_vec(catalog).unwrap())
+                .unwrap();
+            for (id, bytes) in icons {
+                zip.start_file(
+                    format!(
+                        "{}/{}/{id}.webp",
+                        crate::paths::RESOURCE_PACK_DIR_NAME,
+                        crate::paths::ICONS_DIR_NAME
+                    ),
+                    options,
+                )
+                .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            for (id, bytes) in portraits {
+                zip.start_file(
+                    format!(
+                        "{}/{}/{id}.webp",
+                        crate::paths::RESOURCE_PACK_DIR_NAME,
+                        crate::paths::PORTRAITS_DIR_NAME
+                    ),
+                    options,
+                )
+                .unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        output.into_inner()
+    }
+
+    fn two_icon_catalog() -> AssetCatalog {
+        let mut catalog = catalog(1104);
+        catalog.icons.insert(1203, "1203.webp".to_string());
+        catalog.resources.push(GachaResource {
+            resource_id: 1203,
+            name: "新角色".to_string(),
+            quality_level: 5,
+            resource_type: "role".to_string(),
+            signature_weapon_id: None,
+            release_order: Some(0),
+        });
+        catalog
     }
 
     #[test]
@@ -862,7 +1249,7 @@ mod tests {
             .join("1104.webp")
             .exists());
         assert!(!root.join(crate::paths::RESOURCE_PACK_STAGING_DIR_NAME).exists());
-        std::fs::remove_dir_all(root).unwrap();
+        let _ = remove_dir_all_resilient(&root);
     }
 
     #[test]
@@ -878,7 +1265,7 @@ mod tests {
         assert!(root.join("1104.webp").exists());
         assert!(!root.join("1104-abcdef0123456789.webp").exists());
         assert!(root.join("9999-abcdef0123456789.webp").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        let _ = remove_dir_all_resilient(&root);
     }
 
     #[test]
@@ -915,7 +1302,7 @@ mod tests {
             std::fs::read(root.join(crate::paths::ICONS_DIR_NAME).join("1104.webp")).unwrap(),
             old_icon
         );
-        std::fs::remove_dir_all(root).unwrap();
+        let _ = remove_dir_all_resilient(&root);
     }
 
     #[test]
@@ -928,6 +1315,153 @@ mod tests {
         assert!(!is_valid_icon_path("other/1104.webp"));
         assert!(is_valid_portrait_path("portraits/1104.webp"));
         assert!(!is_valid_portrait_path("portraits/../1104.webp"));
+    }
+
+    #[test]
+    fn delta_urls_must_point_at_this_repository_release() {
+        let payload = webp(1);
+        let from = sha256_hex(b"catalog");
+        assert!(validate_delta(&delta_for(from.clone(), &payload)).is_ok());
+
+        let mut foreign = delta_for(from.clone(), &payload);
+        foreign.url =
+            "https://example.com/juliy819/wuwa-gacha-tool-resources/releases/download/resources-1/resource-pack-delta-a.zip"
+                .to_string();
+        assert!(validate_delta(&foreign).is_err());
+
+        let mut wrong_asset = delta_for(from.clone(), &payload);
+        wrong_asset.url = wrong_asset
+            .url
+            .replace("resource-pack-delta-from-aaaaaaaa.zip", "resource-pack.zip");
+        assert!(validate_delta(&wrong_asset).is_err());
+
+        let mut bad_from = delta_for("not-a-sha".to_string(), &payload);
+        bad_from.from = "not-a-sha".to_string();
+        assert!(validate_delta(&bad_from).is_err());
+
+        let mut query = delta_for(from, &payload);
+        query.url = format!("{}?raw=1", query.url);
+        assert!(validate_delta(&query).is_err());
+    }
+
+    /// 增量安装必须只覆盖变化文件：未变化的素材保持原样，catalog 与 manifest
+    /// 最后一次性替换，装完后本地指纹正好等于清单里的 `catalog_sha256`。
+    #[test]
+    fn applies_delta_on_top_of_the_installed_pack() {
+        let root = test_dir("delta-merge");
+        let old_icon = webp(1);
+        let old_portrait = webp(2);
+        let mut old_catalog = catalog(1104);
+        old_catalog.portraits.insert(1104, "1104.webp".to_string());
+        let old_archive = archive(&old_catalog, 1104, Some(&old_icon), Some(&old_portrait));
+        install_archive(&root, &manifest_for(&old_archive), &old_archive).unwrap();
+        let local_sha = local_catalog_sha256(&root).unwrap();
+
+        let mut new_catalog = two_icon_catalog();
+        new_catalog.portraits.insert(1203, "1203.webp".to_string());
+        let new_icon = webp(3);
+        let new_portrait = webp(4);
+        let payload = zip_entries(
+            &new_catalog,
+            &[(1203, new_icon.clone())],
+            &[(1203, new_portrait.clone())],
+        );
+        let mut manifest = manifest_for(&old_archive);
+        manifest.catalog_sha256 = Some(sha256_hex(&serde_json::to_vec(&new_catalog).unwrap()));
+        manifest.deltas = vec![delta_for(local_sha.clone(), &payload)];
+        assert!(validate_manifest(&manifest).is_ok());
+
+        install_delta(&root, &manifest, &payload).unwrap();
+
+        assert_eq!(
+            std::fs::read(root.join(crate::paths::ICONS_DIR_NAME).join("1203.webp")).unwrap(),
+            new_icon
+        );
+        assert_eq!(
+            std::fs::read(
+                root.join(crate::paths::PORTRAITS_DIR_NAME)
+                    .join("1203.webp")
+            )
+            .unwrap(),
+            new_portrait
+        );
+        assert_eq!(
+            std::fs::read(root.join(crate::paths::ICONS_DIR_NAME).join("1104.webp")).unwrap(),
+            old_icon
+        );
+        assert_eq!(
+            local_catalog_sha256(&root).unwrap(),
+            manifest.catalog_sha256.clone().unwrap()
+        );
+        assert_eq!(
+            load_installed_manifest(&root).unwrap().deltas,
+            manifest.deltas
+        );
+        assert!(!root
+            .join(crate::paths::RESOURCE_PACK_STAGING_DIR_NAME)
+            .exists());
+        let _ = remove_dir_all_resilient(&root);
+    }
+
+    /// 增量包不能写入 catalog 未声明的文件，失败时本地状态保持不变。
+    #[test]
+    fn delta_cannot_introduce_assets_outside_the_catalog() {
+        let root = test_dir("delta-undeclared");
+        let old_catalog = catalog(1104);
+        let old_archive = archive(&old_catalog, 1104, Some(&webp(1)), None);
+        install_archive(&root, &manifest_for(&old_archive), &old_archive).unwrap();
+        let local_sha = local_catalog_sha256(&root).unwrap();
+
+        let new_catalog = two_icon_catalog();
+        let payload = zip_entries(&new_catalog, &[(9999, webp(9))], &[]);
+        let manifest = manifest_for(&old_archive);
+        let error = install_delta(&root, &manifest, &payload).unwrap_err();
+        assert!(error.contains("未声明"), "unexpected error: {error}");
+        assert_eq!(local_catalog_sha256(&root).unwrap(), local_sha);
+        assert!(!root
+            .join(crate::paths::ICONS_DIR_NAME)
+            .join("9999.webp")
+            .exists());
+        let _ = remove_dir_all_resilient(&root);
+    }
+
+    /// 本地指纹只应命中与之匹配的那一条增量包；指纹未知或没有对应项时回退整包。
+    #[test]
+    fn selects_the_delta_that_matches_the_local_fingerprint() {
+        let local = sha256_hex(b"local-catalog");
+        let mut manifest = manifest_for(b"archive");
+        manifest.deltas = vec![
+            delta_for(sha256_hex(b"older-catalog"), &webp(1)),
+            delta_for(local.clone(), &webp(2)),
+        ];
+
+        let selected = select_delta(&manifest, Some(&local)).expect("匹配的增量包应被选中");
+        assert_eq!(selected.size, webp(2).len() as u64);
+        assert!(select_delta(&manifest, Some(&sha256_hex(b"unknown"))).is_none());
+        assert!(select_delta(&manifest, None).is_none());
+    }
+
+    /// 判断"已是最新"用内容指纹，而不是整包压缩产物哈希或增量列表。
+    #[test]
+    fn current_state_is_decided_by_catalog_fingerprint() {
+        let root = test_dir("delta-current");
+        let catalog = catalog(1104);
+        let archive = archive(&catalog, 1104, Some(&webp(1)), None);
+        install_archive(&root, &manifest_for(&archive), &archive).unwrap();
+        let local_sha = local_catalog_sha256(&root).unwrap();
+
+        let mut repacked = manifest_for(b"another-compression-of-the-same-content");
+        repacked.catalog_sha256 = Some(local_sha.clone());
+        assert!(is_already_current(&root, &repacked, Some(&local_sha)));
+
+        let mut newer = manifest_for(&archive);
+        newer.catalog_sha256 = Some(sha256_hex(b"other-content"));
+        assert!(!is_already_current(&root, &newer, Some(&local_sha)));
+
+        // 旧清单没有指纹字段时退回"整包声明完全相同即最新"。
+        let legacy = manifest_for(&archive);
+        assert!(is_already_current(&root, &legacy, Some(&local_sha)));
+        let _ = remove_dir_all_resilient(&root);
     }
 
     #[tokio::test]
@@ -975,6 +1509,6 @@ mod tests {
                 .count(),
             catalog.icons.len()
         );
-        std::fs::remove_dir_all(root).unwrap();
+        let _ = remove_dir_all_resilient(&root);
     }
 }

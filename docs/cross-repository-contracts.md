@@ -28,7 +28,16 @@ OCR 和资源必须保持独立 Release。它们可以在没有主程序版本�
 
 ### Resource manifest
 
-资源仓库生产 `resource-manifest.json`、`catalog.json`、`icons/` 和 `portraits/`。桌面端与 Android 都必须校验 manifest、SHA-256、安全路径和资源映射；资源目录或字段变化时，先验证两个消费端再发布。
+资源仓库生产 `resource-manifest.json`、`resource-pack.zip`、`resource-pack-delta-from-<sha8>.zip`、`catalog.json`、`icons/` 和 `portraits/`。桌面端与 Android 都必须校验 manifest、SHA-256、安全路径和资源映射；资源目录或字段变化时，先验证两个消费端再发布。
+
+manifest 保持 `schema: 1`，只做向后兼容的字段追加：
+
+| 字段 | 含义 | 消费端行为 |
+| --- | --- | --- |
+| `catalog_sha256` | 当前 `catalog.json` 的 SHA-256，即资源内容指纹 | 桌面端用它判断"已是最新"并匹配增量包；旧客户端忽略 |
+| `deltas[]` | 增量包列表（`from`/`url`/`sha256`/`size`） | 本地 `catalog.json` 哈希命中 `from` 时才下载；否则回退整包 |
+
+桌面端判定顺序：拉取 manifest → 现算本地 `catalog.json` 的 SHA-256 → 与 `catalog_sha256` 相同则结束 → 命中 `deltas[].from` 则只下载增量包 → 其余情况下载整包。增量下载、解压或校验任一步失败都回退整包，已安装目录与 `catalog.json` 不会被半途替换。Android 目前忽略这两个字段，仍走整包路径。
 
 ### OCR component manifest
 

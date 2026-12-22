@@ -95,12 +95,16 @@ export interface ResourcePackStatus {
   portrait_count: number;
   last_error: string | null;
   in_progress: boolean;
-  phase: 'manifest' | 'archive' | null;
+  phase: 'manifest' | 'delta' | 'archive' | null;
   downloaded: number;
   total: number | null;
   proxy: string | null;
   /** 平滑后的下载速率（字节/秒），清单阶段或刚开始时为 null */
   speed_bps: number | null;
+  /** 本次采用的更新方式：增量还是整包；尚未判定时为 null */
+  mode: 'delta' | 'archive' | null;
+  /** 本次计划下载的字节数，用于下载开始前显示“约 X MB” */
+  planned_total: number | null;
 }
 
 export interface DownloadProxyPreset {
