@@ -27,13 +27,8 @@ const STANDARD_FIVE_STAR_WEAPON_IDS: &[i64] = &[
 ];
 const OCR_MANIFEST_URL: &str = "https://github.com/juliy819/wuwa-gacha-tool-ocr-runtime/releases/latest/download/ocr-component.json";
 const MAX_COMPONENT_BYTES: u64 = 500 * 1024 * 1024;
-const GITHUB_PROXIES: &[&str] = &[
-    "https://cors.isteed.cc/",
-    "https://hk.gh-proxy.org/",
-    "https://cdn.gh-proxy.org/",
-    "https://ghproxy.net/",
-    "https://edgeone.gh-proxy.org/",
-];
+/// 下载速率采样窗口，和资源包下载保持一致的统计口径。
+const SPEED_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn has_consecutive_standard_characters(rows: &[InsertMockGachaRequest]) -> bool {
     rows.windows(2).any(|pair| {
@@ -93,6 +88,8 @@ struct OcrDownloadProgress {
     phase: String,
     downloaded: u64,
     total: Option<u64>,
+    /// 500ms 窗口采样后的下载速率（字节/秒），用于界面显示 MB/s 和剩余时间。
+    speed_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -268,6 +265,9 @@ async fn fetch_bytes(
                 let mut downloaded = 0_u64;
                 let mut bytes = Vec::new();
                 let mut stream = response.bytes_stream();
+                let mut speed_bps = 0_f64;
+                let mut sample_at = std::time::Instant::now();
+                let mut sample_bytes = 0_u64;
                 while let Some(chunk) = stream.next().await {
                     let chunk = match chunk {
                         Ok(chunk) => chunk,
@@ -284,6 +284,19 @@ async fn fetch_bytes(
                         break;
                     }
                     bytes.extend_from_slice(&chunk);
+                    sample_bytes += chunk.len() as u64;
+                    let now = std::time::Instant::now();
+                    let elapsed = now.duration_since(sample_at);
+                    if elapsed >= SPEED_SAMPLE_INTERVAL {
+                        let instant_bps = sample_bytes as f64 / elapsed.as_secs_f64();
+                        speed_bps = if speed_bps == 0.0 {
+                            instant_bps
+                        } else {
+                            speed_bps * 0.6 + instant_bps * 0.4
+                        };
+                        sample_at = now;
+                        sample_bytes = 0;
+                    }
                     if let Some(app) = app {
                         let _ = app.emit(
                             "ocr-download-progress",
@@ -291,6 +304,7 @@ async fn fetch_bytes(
                                 phase: phase.to_string(),
                                 downloaded,
                                 total,
+                                speed_bps: (speed_bps > 0.0).then_some(speed_bps),
                             },
                         );
                     }

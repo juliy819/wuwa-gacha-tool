@@ -12,22 +12,16 @@ const SOURCE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// 这是"空闲"而不是"总时长"——慢但在持续传输的源必须让它下完。
 const SOURCE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 执行下载的镜像顺序按实测可用性排列：cdn/hk 的 gh-proxy 最快最稳，
-/// cors.isteed.cc、ghproxy.net、edgeone 实测经常连不上或只给几百字节，
-/// 放后面当兜底；GitHub 直连在国内基本不可用，放最后。
-const UPDATE_PROXIES: &[(&str, fn(&str) -> String)] = &[
-    ("cdn.gh-proxy.org", cdn_proxy_url),
-    ("hk.gh-proxy.org", hk_proxy_url),
-    ("cors.isteed.cc", isteed_url),
-    ("ghproxy.net", ghproxy_net_url),
-    ("edgeone.gh-proxy.org", edgeone_url),
-    ("GitHub 官方", official_url),
-];
+/// 下载速率采样窗口，与资源包、OCR 共用同一套统计口径。
+const SPEED_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(serde::Serialize, Clone)]
 struct ProgressPayload {
     proxy: String,
     percent: u8,
+    downloaded: u64,
+    total: u64,
+    speed_bps: f64,
 }
 
 /// 下载安装包并启动安装程序
@@ -118,6 +112,9 @@ async fn try_download_once(
         ProgressPayload {
             proxy: proxy_name.to_string(),
             percent: 0,
+            downloaded: 0,
+            total: 0,
+            speed_bps: 0.0,
         },
     );
 
@@ -146,6 +143,10 @@ async fn try_download_once(
 
     let mut downloaded: u64 = 0;
     let mut last_percent: u8 = 0;
+    let mut speed_bps = 0_f64;
+    let mut sample_at = std::time::Instant::now();
+    let mut sample_bytes = 0_u64;
+    let mut last_emit = std::time::Instant::now();
 
     // 首个数据块用探活超时（防止代理建连后挂起），
     // 一旦开始接收数据就只判“是否卡死”，不再限制总时长。
@@ -167,21 +168,45 @@ async fn try_download_once(
                         ProgressPayload {
                             proxy: proxy_name.to_string(),
                             percent: 1,
+                            downloaded: 0,
+                            total: total_size,
+                            speed_bps: 0.0,
                         },
                     );
                 }
                 file.write_all(&chunk)
                     .map_err(|e| format!("写入临时文件失败: {e}"))?;
                 downloaded += chunk.len() as u64;
+                // 500ms 窗口采样速率：按单块算会被缓冲放大成几十上百 MB/s。
+                sample_bytes += chunk.len() as u64;
+                let now = std::time::Instant::now();
+                let elapsed = now.duration_since(sample_at);
+                if elapsed >= SPEED_SAMPLE_INTERVAL {
+                    let instant_bps = sample_bytes as f64 / elapsed.as_secs_f64();
+                    speed_bps = if speed_bps == 0.0 {
+                        instant_bps
+                    } else {
+                        speed_bps * 0.6 + instant_bps * 0.4
+                    };
+                    sample_at = now;
+                    sample_bytes = 0;
+                }
                 if total_size > 0 {
                     let percent = ((downloaded as f64 / total_size as f64) * 99.0) as u8;
-                    if percent != last_percent {
+                    // 百分比没变也要按 500ms 刷新一次，否则慢源上速率长时间不动。
+                    if percent != last_percent
+                        || now.duration_since(last_emit) >= SPEED_SAMPLE_INTERVAL
+                    {
                         last_percent = percent;
+                        last_emit = now;
                         let _ = app.emit(
                             "update-download-progress",
                             ProgressPayload {
                                 proxy: proxy_name.to_string(),
                                 percent,
+                                downloaded,
+                                total: total_size,
+                                speed_bps,
                             },
                         );
                     }
@@ -223,6 +248,13 @@ async fn try_download_once(
         ProgressPayload {
             proxy: proxy_name.to_string(),
             percent: 100,
+            downloaded,
+            total: if total_size > 0 {
+                total_size
+            } else {
+                downloaded
+            },
+            speed_bps,
         },
     );
 

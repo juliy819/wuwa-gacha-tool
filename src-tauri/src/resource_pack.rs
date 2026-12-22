@@ -26,6 +26,10 @@ const SOURCE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// 130~400KB/s，下完需要 50~150s，绝不能用总时长去判定源的健康。
 const SOURCE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// 下载速率采样窗口。按块算瞬时速率会被“一次收到一大段缓冲”放大成几百 MB/s，
+/// 所以改成每累计 500ms 用“这段窗口内的字节数 / 实际耗时”算一次。
+const SPEED_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// 资源包/清单下载专用客户端。
 ///
 /// 共享的 `state.http` 带 20s 的“整请求总截止时间”（reqwest 的 `timeout()` 是
@@ -65,14 +69,36 @@ pub(crate) async fn refresh(state: &AppState) -> Result<(), String> {
             ..ResourcePackProgress::default()
         };
     });
-    let result = refresh_inner(
-        // 大文件下载用专用客户端：共享的 state.http 有 20s 的整请求总时限，
-        // 会把“慢但在持续下载”的镜像误判成坏源（详见 download_client 的注释）。
-        download_client(),
-        &state.asset_cache_dir,
-        &state.resource_pack_progress,
-    )
-    .await;
+    // 下载中切换代理时，先中断旧任务再由这里用新偏好重新开始；
+    // 不这样做的话，慢源必须一直下到底，切换代理对当前这次下载毫无作用。
+    let result = loop {
+        let generation = crate::download_proxy::generation();
+        update_progress(&state.resource_pack_progress, |progress| {
+            progress.phase = Some("manifest".to_string());
+            progress.downloaded = 0;
+            progress.total = None;
+            progress.proxy = None;
+            progress.speed_bps = None;
+        });
+        let result = refresh_inner(
+            // 大文件下载用专用客户端：共享的 state.http 有 20s 的整请求总时限，
+            // 会把“慢但在持续下载”的镜像误判成坏源（详见 download_client 的注释）。
+            download_client(),
+            &state.asset_cache_dir,
+            &state.resource_pack_progress,
+            generation,
+        )
+        .await;
+        match result {
+            Err(error) if error == crate::download_proxy::SWITCHED => {
+                log::info!(
+                    target: "app::resource_pack",
+                    "event=download_restarted reason=proxy_switched"
+                );
+            }
+            other => break other,
+        }
+    };
     update_progress(&state.resource_pack_progress, |progress| {
         progress.in_progress = false;
     });
@@ -95,6 +121,7 @@ pub(crate) struct ResourcePackStatus {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub proxy: Option<String>,
+    pub speed_bps: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +131,8 @@ pub struct ResourcePackProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub proxy: Option<String>,
+    /// 平滑后的下载速率（字节/秒）；界面用它算 MB/s 和剩余时间。
+    pub speed_bps: Option<f64>,
 }
 
 #[tauri::command]
@@ -133,6 +162,7 @@ pub(crate) async fn get_resource_pack_status(
         downloaded: progress.downloaded,
         total: progress.total,
         proxy: progress.proxy,
+        speed_bps: progress.speed_bps,
     })
 }
 
@@ -462,16 +492,21 @@ async fn fetch_github_bytes(
     progress: &std::sync::Mutex<ResourcePackProgress>,
     phase: &str,
     expected_sha256: Option<&str>,
+    generation: u64,
 ) -> Result<Vec<u8>, String> {
     let mut errors = Vec::new();
-    for (source, candidate) in github_download_sources(url) {
+    for (source, candidate) in crate::download_proxy::sources(url) {
+        if crate::download_proxy::generation() != generation {
+            return Err(crate::download_proxy::SWITCHED.to_string());
+        }
         update_progress(progress, |value| {
             value.phase = Some(phase.to_string());
             value.downloaded = 0;
             value.total = None;
             value.proxy = Some(source.to_string());
+            value.speed_bps = None;
         });
-        match fetch_bytes_once(client, &candidate, max_size, progress).await {
+        match fetch_bytes_once(client, &candidate, max_size, progress, generation).await {
             Ok(bytes) => {
                 if let Some(expected) = expected_sha256 {
                     if sha256_hex(&bytes) != expected.to_ascii_lowercase() {
@@ -533,28 +568,64 @@ async fn fetch_bytes_once(
     let mut bytes = Vec::new();
     // 每个数据块只判“是否卡死”：资源包在慢速镜像上要下几十秒到几分钟，
     // 用总时限判定会把正常下载中途掐断并误判成坏源。
+    // 同时每 1s 检查一次代理版本，让“下载中切换代理”能立刻停手重来。
+    let mut idle = std::time::Duration::ZERO;
+    // 速率按 500ms 窗口采样，再做 0.6/0.4 的指数平滑，避免单块抖动或缓冲放大。
+    let mut speed_bps = 0_f64;
+    let mut sample_at = std::time::Instant::now();
+    let mut sample_bytes = 0_u64;
     loop {
-        let chunk = match tokio::time::timeout(SOURCE_IDLE_TIMEOUT, response.chunk()).await {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => break,
-            Ok(Err(error)) => {
-                return Err(format!("下载中断（已收到 {} 字节）: {error}", bytes.len()))
-            }
-            Err(_) => {
-                return Err(format!(
-                    "传输停滞（{}s 无新数据），已收到 {} 字节",
-                    SOURCE_IDLE_TIMEOUT.as_secs(),
-                    bytes.len()
-                ))
-            }
-        };
+        if crate::download_proxy::generation() != generation {
+            log::info!(target: "app::resource_pack", "event=download_cancelled reason=proxy_switched");
+            return Err(crate::download_proxy::SWITCHED.to_string());
+        }
+        let chunk =
+            match tokio::time::timeout(std::time::Duration::from_secs(1), response.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    idle = std::time::Duration::ZERO;
+                    chunk
+                }
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
+                    return Err(format!("下载中断（已收到 {} 字节）: {error}", bytes.len()))
+                }
+                Err(_) => {
+                    idle += std::time::Duration::from_secs(1);
+                    if idle >= SOURCE_IDLE_TIMEOUT {
+                        return Err(format!(
+                            "传输停滞（{}s 无新数据），已收到 {} 字节",
+                            SOURCE_IDLE_TIMEOUT.as_secs(),
+                            bytes.len()
+                        ));
+                    }
+                    continue;
+                }
+            };
         if bytes.len().saturating_add(chunk.len()) as u64 > max_size {
             return Err("响应超过大小限制".to_string());
         }
         bytes.extend_from_slice(&chunk);
-        update_progress(progress, |value| {
-            value.downloaded = bytes.len() as u64;
-        });
+        sample_bytes += chunk.len() as u64;
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(sample_at);
+        if elapsed >= SPEED_SAMPLE_INTERVAL {
+            let instant_bps = sample_bytes as f64 / elapsed.as_secs_f64();
+            speed_bps = if speed_bps == 0.0 {
+                instant_bps
+            } else {
+                speed_bps * 0.6 + instant_bps * 0.4
+            };
+            sample_at = now;
+            sample_bytes = 0;
+            update_progress(progress, |value| {
+                value.downloaded = bytes.len() as u64;
+                value.speed_bps = Some(speed_bps);
+            });
+        } else {
+            update_progress(progress, |value| {
+                value.downloaded = bytes.len() as u64;
+            });
+        }
     }
     if bytes.is_empty() {
         return Err("响应为空".to_string());

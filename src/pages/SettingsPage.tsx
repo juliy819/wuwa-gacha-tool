@@ -26,8 +26,9 @@ import { playUiFeedback } from '../lib/uiFeedback';
 import { gachaApi } from '../services/tauri-api';
 import { useGachaStore } from '../store/useGachaStore';
 import { displayPath, displaySensitiveText, displayUid, SHARE_MODE, shareSafeFileToken } from '../lib/shareMode';
-import { daysSince, getSyncFreshness, SYNC_DANGER_DAYS, SYNC_WARN_DAYS, type SyncFreshness } from '../lib/utils';
+import { daysSince, formatDownloadSpeed, formatMegabytes, formatRemainingTime, getSyncFreshness, SYNC_DANGER_DAYS, SYNC_WARN_DAYS, type SyncFreshness } from '../lib/utils';
 import type {
+  DownloadProxyPreset,
   GameDirValidation,
   OneDriveDeviceLogin,
   OneDriveStatus,
@@ -197,12 +198,19 @@ export default function SettingsPage() {
   const manualCheck = useUpdateStore((state) => state.manualCheck);
   const [updating, setUpdating] = useState(false);
   const [updateProgress, setUpdateProgress] = useState(0);
+  // 安装包下载的实时体积/速率，用于在更新弹窗里显示 MB/s 和剩余时间。
+  const [updateDownload, setUpdateDownload] = useState<{ downloaded: number; total: number; speed: number } | null>(null);
   const [appVersion, setAppVersion] = useState('');
   const [resourcePack, setResourcePack] = useState<ResourcePackStatus | null>(null);
   const [resourcePackBusy, setResourcePackBusy] = useState(false);
   // 供轮询循环同步读取：用户刚点下载时立刻切到高频，不必等下一轮状态回包。
   const resourcePackBusyRef = useRef(false);
   const pokeResourcePackPollRef = useRef<() => void>(() => {});
+  const [downloadProxy, setDownloadProxy] = useState<string | null>(null);
+  const [downloadProxyPresets, setDownloadProxyPresets] = useState<DownloadProxyPreset[]>([]);
+  const [downloadProxyCustom, setDownloadProxyCustom] = useState('');
+  const [downloadProxyCustomOpen, setDownloadProxyCustomOpen] = useState(false);
+  const [downloadProxySaving, setDownloadProxySaving] = useState(false);
   const [oneDriveStatus, setOneDriveStatus] = useState<OneDriveStatus | null>(null);
   const [oneDriveLogin, setOneDriveLogin] = useState<OneDriveDeviceLogin | null>(null);
   const [oneDriveBusy, setOneDriveBusy] = useState(false);
@@ -761,15 +769,16 @@ export default function SettingsPage() {
       if (!officialUrl) throw new Error('latest.json 未包含安装包下载地址');
 
       // 注册进度事件（仅代理切换时提示一次）
-      const unlistenProgress = await listen<{ proxy: string; percent: number }>(
+      const unlistenProgress = await listen<{ proxy: string; percent: number; downloaded: number; total: number; speed_bps: number }>(
         'update-download-progress',
         (event) => {
-          const { proxy, percent } = event.payload;
+          const { proxy, percent, downloaded, total, speed_bps } = event.payload;
           if (proxy !== lastProxyRef.current) {
             lastProxyRef.current = proxy;
             addToast('info', `通过 ${proxy} 下载中...`);
           }
           setUpdateProgress(percent);
+          setUpdateDownload({ downloaded, total, speed: speed_bps });
         }
       );
       unlistenFns.push(unlistenProgress);
@@ -864,11 +873,44 @@ export default function SettingsPage() {
   const resourcePackPercent = resourcePack?.total
     ? Math.min(100, Math.floor(resourcePack.downloaded / resourcePack.total * 100))
     : null;
+  const resourcePackSpeed = resourcePack?.speed_bps ?? null;
+  const resourcePackEta = resourcePack?.total && resourcePackSpeed && resourcePack.downloaded > 0
+    ? Math.max(0, (resourcePack.total - resourcePack.downloaded) / resourcePackSpeed)
+    : null;
   const resourcePackAction = resourcePack?.last_error
     ? '重试下载'
     : resourcePack?.installed
       ? '检查更新'
       : '下载资源包';
+
+  const applyDownloadProxy = async (proxy: string | null) => {
+    if (downloadProxySaving) return;
+    // 资源包下载中切换代理时，后端会中断当前下载并用新代理重新开始。
+    const restarting = resourcePackDownloading;
+    setDownloadProxySaving(true);
+    try {
+      const settings = await gachaApi.setDownloadProxy(proxy);
+      setDownloadProxy(settings.proxy);
+      setDownloadProxyPresets(settings.presets);
+      setDownloadProxyCustom(settings.proxy ?? '');
+      setDownloadProxyCustomOpen(false);
+      addToast('success', restarting
+        ? `已切换到 ${settings.proxy ?? '自动顺序'}，正在用新代理重新下载资源包`
+        : settings.proxy ? `下载代理已切换为 ${settings.proxy}` : '下载代理已改为自动选择');
+    } catch (error) {
+      addToast('error', `下载代理设置失败：${String(error)}`);
+    } finally {
+      setDownloadProxySaving(false);
+    }
+  };
+
+  const handleSaveCustomDownloadProxy = () => {
+    if (!downloadProxyCustom.trim()) {
+      addToast('error', '请输入代理地址，例如 https://gh-proxy.com');
+      return;
+    }
+    void applyDownloadProxy(downloadProxyCustom.trim());
+  };
 
   const handleOneDriveLogin = async () => {
     setOneDriveBusy(true);
@@ -1144,6 +1186,15 @@ export default function SettingsPage() {
                       <div className="h-full bg-[#8fc8be] transition-[width] duration-200"
                            style={{ width: resourcePackPercent === null ? '8%' : `${resourcePackPercent}%` }} />
                     </div>
+                    {resourcePack?.total !== null && resourcePack?.total !== undefined && resourcePack.total >= 1024 * 1024 && (
+                      <div className="mt-1 flex justify-between gap-3 text-[10px] tabular-nums text-wave">
+                        <span>
+                          {formatMegabytes(resourcePack.downloaded)} / {formatMegabytes(resourcePack.total)}
+                          {resourcePackSpeed ? ` · ${formatDownloadSpeed(resourcePackSpeed)}` : ''}
+                        </span>
+                        <span>{resourcePackEta === null ? '估算剩余时间…' : `剩余约 ${formatRemainingTime(resourcePackEta)}`}</span>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2142,6 +2193,12 @@ export default function SettingsPage() {
                     <div className="h-full rounded-full bg-[#6faaa0] transition-all"
                          style={{ width: `${updateProgress}%` }} />
                   </div>
+                  {updateDownload && updateDownload.total > 0 && updateDownload.speed > 0 && (
+                    <div className="mt-1 flex justify-between gap-3 text-[10px] tabular-nums text-wave">
+                      <span>{formatMegabytes(updateDownload.downloaded)} / {formatMegabytes(updateDownload.total)} · {formatDownloadSpeed(updateDownload.speed)}</span>
+                      <span>剩余约 {formatRemainingTime(Math.max(0, (updateDownload.total - updateDownload.downloaded) / updateDownload.speed))}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

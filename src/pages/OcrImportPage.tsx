@@ -13,6 +13,7 @@ import ResonanceIcon from '../components/ResonanceModeIcon';
 import { ShareMaskedInput } from '../components/ShareMaskedField';
 import Tooltip from '../components/Tooltip';
 import { displayPath, displaySensitiveText, displayUid } from '../lib/shareMode';
+import { formatDownloadSpeed, formatMegabytes, formatRemainingTime } from '../lib/utils';
 import { gachaApi } from '../services/tauri-api';
 import { useGachaStore } from '../store/useGachaStore';
 import type { GachaResource, OcrCandidateRow, OcrComponentStatus, OcrDownloadProgress, OcrImageSummary, OcrRecognitionProgress } from '../types';
@@ -267,7 +268,7 @@ export default function OcrImportPage() {
       }).then((dispose) => { if (disposed) dispose(); else unlistenRecognition = dispose; });
       if (ocrInstallPromise) {
         setComponentBusy(true);
-        setDownloadProgress(latestOcrDownloadProgress ?? { phase: 'manifest', downloaded: 0, total: null });
+        setDownloadProgress(latestOcrDownloadProgress ?? { phase: 'manifest', downloaded: 0, total: null, speed_bps: null });
         void ocrInstallPromise.then((status) => { if (!disposed) setComponent(status); }).catch((installError) => { if (!disposed) setError(String(installError)); }).finally(() => { if (!disposed) { setComponentBusy(false); setDownloadProgress(null); } });
       }
       return () => { disposed = true; unlisten?.(); unlistenRecognition?.(); };
@@ -329,7 +330,7 @@ export default function OcrImportPage() {
   const installComponent = async () => {
     if (ocrInstallPromise) return;
     setComponentBusy(true);
-    latestOcrDownloadProgress = { phase: 'manifest', downloaded: 0, total: null };
+    latestOcrDownloadProgress = { phase: 'manifest', downloaded: 0, total: null, speed_bps: null };
     setDownloadProgress(latestOcrDownloadProgress);
     setError('');
     try {
@@ -606,7 +607,30 @@ export default function OcrImportPage() {
                   {!component.healthy && <p className="mt-2 text-[11px] leading-5 text-wave">{component.reason}</p>}
                   {component.supported && (!component.healthy || component.update_available) && <>
                     <button type="button" disabled={componentBusy} onClick={() => void installComponent()} className="tide-btn mt-3 flex h-8 items-center gap-2 px-3 text-xs">{componentBusy ? <LoaderCircle size={13} className="animate-spin" /> : <ResonanceIcon kind={component.installed ? 'refresh' : 'download'} size={13} />}{componentBusy ? '正在下载并校验' : component.update_available ? `更新至 ${component.latest_version}` : component.installed ? '修复组件' : '下载 OCR 组件'}</button>
-                    {componentBusy && <div className="mt-2"><div className="flex justify-between text-[10px] text-wave"><span>{downloadProgress?.phase === 'manifest' ? '获取组件清单' : '下载 OCR 组件'}</span><span>{downloadProgress?.total ? `${Math.floor(downloadProgress.downloaded / downloadProgress.total * 100)}%` : '准备中'}</span></div><div className="mt-1 h-1.5 overflow-hidden bg-white/[0.08]"><div className="h-full bg-[#8fc8be] transition-[width] duration-200" style={{ width: downloadProgress?.total ? `${Math.min(100, downloadProgress.downloaded / downloadProgress.total * 100)}%` : '8%' }} /></div></div>}
+                    {componentBusy && (
+                      <div className="mt-2">
+                        <div className="flex justify-between text-[10px] text-wave">
+                          <span>{downloadProgress?.phase === 'manifest' ? '获取组件清单' : '下载 OCR 组件'}</span>
+                          <span>{downloadProgress?.total ? `${Math.floor(downloadProgress.downloaded / downloadProgress.total * 100)}%` : '准备中'}</span>
+                        </div>
+                        <div className="mt-1 h-1.5 overflow-hidden bg-white/[0.08]">
+                          <div className="h-full bg-[#8fc8be] transition-[width] duration-200" style={{ width: downloadProgress?.total ? `${Math.min(100, downloadProgress.downloaded / downloadProgress.total * 100)}%` : '8%' }} />
+                        </div>
+                        {downloadProgress?.total !== null && downloadProgress?.total !== undefined && downloadProgress.total >= 1024 * 1024 && (
+                          <div className="mt-1 flex justify-between gap-3 text-[10px] tabular-nums text-wave">
+                            <span>
+                              {formatMegabytes(downloadProgress.downloaded)} / {formatMegabytes(downloadProgress.total)}
+                              {downloadProgress.speed_bps ? ` · ${formatDownloadSpeed(downloadProgress.speed_bps)}` : ''}
+                            </span>
+                            <span>
+                              {downloadProgress.speed_bps
+                                ? `剩余约 ${formatRemainingTime(Math.max(0, (downloadProgress.total - downloadProgress.downloaded) / downloadProgress.speed_bps))}`
+                                : '估算剩余时间…'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>}
                   {component.installed && !componentBusy && <button type="button" onClick={() => setRemoveConfirming(true)} className="mt-3 flex h-7 items-center gap-1.5 text-[11px] text-wave hover:text-red-300"><ResonanceIcon kind="delete" size={13} />删除本地组件</button>}
                   <p className="mt-2 break-all text-[10px] leading-4 text-wave/70">{displayPath(component.install_dir)}</p>
