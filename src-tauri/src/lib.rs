@@ -1,6 +1,7 @@
 mod assets;
 mod commands;
 mod db;
+mod download_proxy;
 mod gacha;
 mod logging;
 mod onedrive;
@@ -47,6 +48,7 @@ pub fn run() {
                 .ok_or_else(|| "Failed to get app data dir".to_string())?
                 .join(paths::APP_DATA_DIR_NAME);
             std::fs::create_dir_all(&app_data_dir)?;
+            download_proxy::load_preference(&app_data_dir);
 
             let legacy_path = app_data_dir.join(paths::LEGACY_DB_FILENAME);
             let db_path = app_data_dir.join(paths::MAIN_DB_FILENAME);
@@ -165,6 +167,8 @@ pub fn run() {
             commands::gacha::add_log_path,
             commands::gacha::remove_log_path,
             commands::updater::download_and_install_update,
+            download_proxy::get_download_proxy,
+            download_proxy::set_download_proxy,
             resource_pack::get_resource_pack_status,
             resource_pack::refresh_resource_pack,
         ])

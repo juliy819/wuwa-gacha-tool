@@ -271,6 +271,18 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
+    gachaApi.getDownloadProxy().then((settings) => {
+      setDownloadProxy(settings.proxy);
+      setDownloadProxyPresets(settings.presets);
+      setDownloadProxyCustom(settings.proxy ?? '');
+      // 已保存的是自定义地址时直接把输入框展开，省得用户再点一次。
+      setDownloadProxyCustomOpen(settings.proxy !== null && !settings.presets.some((preset) => preset.url === settings.proxy));
+    }).catch(() => {
+      // 浏览器预览没有 Tauri command，保持空白即可。
+    });
+  }, []);
+
+  useEffect(() => {
     if (!oneDriveLogin || oneDriveStatus?.connected) return;
     let cancelled = false;
     const interval = window.setInterval(async () => {
@@ -732,6 +744,7 @@ export default function SettingsPage() {
     if (!updateInfo) return;
     setUpdating(true);
     setUpdateProgress(0);
+    setUpdateDownload(null);
 
     const unlistenFns: Array<() => void> = [];
     const lastProxyRef = { current: '' };
@@ -1136,6 +1149,85 @@ export default function SettingsPage() {
 
                 {resourcePack?.last_error &&
                     <p className="mt-2 break-words text-[11px] leading-5 text-[#d99a9a]">{displaySensitiveText(resourcePack.last_error)}</p>}
+              </motion.section>
+
+              <motion.section
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.04 }}
+                className="resonance-panel settings-panel settings-control-panel p-5"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2 text-sm font-medium text-tide">
+                    <ResonanceActionIcon tone="gold"><ResonanceIcon kind="cloud" size={15} /></ResonanceActionIcon>
+                    下载代理
+                    <Tooltip
+                      content="资源包、应用更新安装包和 OCR 组件都经这里选择的代理下载 GitHub 文件；指定代理失败时会自动回退到其它预置源。资源包下载过程中切换，会立刻中断当前下载并改用新代理重新开始。"
+                      contentClassName="whitespace-normal max-w-[280px]"
+                    >
+                      <span className="inline-flex h-[15px] w-[15px] shrink-0 cursor-help items-center justify-center rounded-full border border-dashed border-white/[0.18] text-wave/70 transition-colors hover:border-white/30 hover:text-tide"><ResonanceIcon kind="info" size={9} /></span>
+                    </Tooltip>
+                  </div>
+                  <span className="shrink-0 text-[11px] text-wave">{downloadProxy ?? '自动'}</span>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void applyDownloadProxy(null)}
+                    disabled={downloadProxySaving}
+                    data-active={downloadProxy === null ? 'true' : 'false'}
+                    className={`rounded border px-2.5 py-1 text-[10px] transition-colors disabled:opacity-50 ${downloadProxy === null ? 'border-[#d8bd84]/35 bg-white/[0.10] text-tide' : 'border-white/[0.08] text-wave hover:text-tide'}`}
+                  >
+                    自动
+                  </button>
+                  {downloadProxyPresets.map((preset) => (
+                    <button
+                      key={preset.url}
+                      type="button"
+                      onClick={() => void applyDownloadProxy(preset.url)}
+                      disabled={downloadProxySaving}
+                      data-active={downloadProxy === preset.url ? 'true' : 'false'}
+                      className={`rounded border px-2.5 py-1 text-[10px] transition-colors disabled:opacity-50 ${downloadProxy === preset.url ? 'border-[#d8bd84]/35 bg-white/[0.10] text-tide' : 'border-white/[0.08] text-wave hover:text-tide'}`}
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const isCustom = downloadProxy !== null && !downloadProxyPresets.some((preset) => preset.url === downloadProxy);
+                      setDownloadProxyCustomOpen(true);
+                      setDownloadProxyCustom(isCustom ? downloadProxy ?? '' : '');
+                    }}
+                    disabled={downloadProxySaving}
+                    data-active={downloadProxy !== null && !downloadProxyPresets.some((preset) => preset.url === downloadProxy) ? 'true' : 'false'}
+                    className={`rounded border px-2.5 py-1 text-[10px] transition-colors disabled:opacity-50 ${downloadProxy !== null && !downloadProxyPresets.some((preset) => preset.url === downloadProxy) ? 'border-[#d8bd84]/35 bg-white/[0.10] text-tide' : 'border-white/[0.08] text-wave hover:text-tide'}`}
+                  >
+                    自定义
+                  </button>
+                </div>
+                {downloadProxyCustomOpen && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <input
+                      value={downloadProxyCustom}
+                      onChange={(event) => setDownloadProxyCustom(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') handleSaveCustomDownloadProxy();
+                      }}
+                      placeholder="https://gh-proxy.com"
+                      spellCheck={false}
+                      className="glass-input h-8 min-w-0 flex-1 px-2 text-xs text-tide"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomDownloadProxy}
+                      disabled={downloadProxySaving}
+                      className="tide-btn h-8 px-3 text-xs disabled:opacity-40"
+                    >
+                      保存
+                    </button>
+                  </div>
+                )}
               </motion.section>
 
               <section className="feedback-preference-row">

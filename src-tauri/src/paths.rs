@@ -10,3 +10,4 @@ pub const RESOURCE_PACK_DIR_NAME: &str = "resource-pack";
 pub const RESOURCE_PACK_STAGING_DIR_NAME: &str = "resource-pack.installing";
 pub const CATALOG_FILENAME: &str = "catalog.json";
 pub const MANIFEST_FILENAME: &str = "manifest.json";
+pub const DOWNLOAD_PROXY_FILENAME: &str = "download-proxy.json";

@@ -99,12 +99,27 @@ export interface ResourcePackStatus {
   downloaded: number;
   total: number | null;
   proxy: string | null;
+  /** 平滑后的下载速率（字节/秒），清单阶段或刚开始时为 null */
+  speed_bps: number | null;
+}
+
+export interface DownloadProxyPreset {
+  name: string;
+  url: string;
+}
+
+export interface DownloadProxySettings {
+  /** 当前首选代理，null 表示按预置顺序自动选择 */
+  proxy: string | null;
+  presets: DownloadProxyPreset[];
 }
 
 export interface OcrDownloadProgress {
   phase: 'manifest' | 'component';
   downloaded: number;
   total: number | null;
+  /** 平滑后的下载速率（字节/秒） */
+  speed_bps: number | null;
 }
 
 export interface OcrRecognitionProgress {

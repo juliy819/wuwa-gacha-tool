@@ -39,6 +39,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
+        "https://gh-proxy.com/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
         "https://cdn.gh-proxy.org/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
         "https://hk.gh-proxy.org/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
         "https://cors.isteed.cc/github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",

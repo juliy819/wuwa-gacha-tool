@@ -4,38 +4,6 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
-fn isteed_url(url: &str) -> String {
-    format!(
-        "https://cors.isteed.cc/{}",
-        url.trim_start_matches("https://")
-            .trim_start_matches("http://")
-    )
-}
-
-fn prefixed_url(prefix: &str, url: &str) -> String {
-    format!("{prefix}/{url}")
-}
-
-fn hk_proxy_url(url: &str) -> String {
-    prefixed_url("https://hk.gh-proxy.org", url)
-}
-
-fn cdn_proxy_url(url: &str) -> String {
-    prefixed_url("https://cdn.gh-proxy.org", url)
-}
-
-fn ghproxy_net_url(url: &str) -> String {
-    prefixed_url("https://ghproxy.net", url)
-}
-
-fn edgeone_url(url: &str) -> String {
-    prefixed_url("https://edgeone.gh-proxy.org", url)
-}
-
-fn official_url(url: &str) -> String {
-    url.to_string()
-}
-
 /// 建连（含响应头）与首个数据块的探测超时：用来判断这个镜像**活不活**。
 /// 实测挂掉的镜像要么连不上、要么连上后完全不给数据，都会在这个量级内暴露。
 const SOURCE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -70,11 +38,12 @@ pub async fn download_and_install_update(
     official_url: String,
     version: String,
 ) -> Result<(), String> {
+    let sources = crate::download_proxy::sources(&official_url);
     log::info!(
         target: "app::updater",
         "event=download_started version={} sources={}",
         version,
-        UPDATE_PROXIES.len()
+        sources.len()
     );
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -87,9 +56,8 @@ pub async fn download_and_install_update(
     let mut errors: Vec<String> = Vec::new();
     let mut downloaded_path: Option<PathBuf> = None;
 
-    for (proxy_name, build_url) in UPDATE_PROXIES {
-        let url = build_url(&official_url);
-        match try_download_once(&client, &app, &url, proxy_name, &version).await {
+    for (proxy_name, url) in sources {
+        match try_download_once(&client, &app, &url, &proxy_name, &version).await {
             Ok(path) => {
                 log::info!(
                     target: "app::updater",
@@ -306,36 +274,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_proxy_order_and_urls_match_the_verified_fallbacks() {
+    fn download_sources_come_from_the_shared_proxy_list() {
         let upstream = "https://github.com/example/repo/releases/download/v1/app.exe";
-        let names: Vec<_> = UPDATE_PROXIES.iter().map(|(name, _)| *name).collect();
-        assert_eq!(
-            names,
-            vec![
-                "cdn.gh-proxy.org",
-                "hk.gh-proxy.org",
-                "cors.isteed.cc",
-                "ghproxy.net",
-                "edgeone.gh-proxy.org",
-                "GitHub 官方",
-            ]
-        );
-
-        let urls: Vec<_> = UPDATE_PROXIES
-            .iter()
-            .map(|(_, build_url)| build_url(upstream))
-            .collect();
-        assert_eq!(
-            urls,
-            vec![
-                "https://cdn.gh-proxy.org/https://github.com/example/repo/releases/download/v1/app.exe",
-                "https://hk.gh-proxy.org/https://github.com/example/repo/releases/download/v1/app.exe",
-                "https://cors.isteed.cc/github.com/example/repo/releases/download/v1/app.exe",
-                "https://ghproxy.net/https://github.com/example/repo/releases/download/v1/app.exe",
-                "https://edgeone.gh-proxy.org/https://github.com/example/repo/releases/download/v1/app.exe",
-                "https://github.com/example/repo/releases/download/v1/app.exe",
-            ]
-        );
+        let sources = crate::download_proxy::sources(upstream);
+        assert_eq!(sources[0].0, "gh-proxy.com");
+        assert_eq!(sources[0].1, format!("https://gh-proxy.com/{upstream}"));
+        assert_eq!(sources.last().unwrap().1, upstream);
     }
 
     /// 大文件下载的超时策略回归：探活可以短，空闲超时要够宽松，而且**不能**
@@ -361,6 +305,7 @@ mod tests {
         assert_eq!(
             endpoints,
             vec![
+                "https://gh-proxy.com/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
                 "https://cdn.gh-proxy.org/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
                 "https://hk.gh-proxy.org/https://github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",
                 "https://cors.isteed.cc/github.com/juliy819/wuwa-gacha-tool/releases/latest/download/latest.json",

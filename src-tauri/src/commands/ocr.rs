@@ -242,17 +242,6 @@ fn run_self_check(executable: &Path) -> Result<(), String> {
     }
 }
 
-fn proxy_urls(url: &str) -> Vec<String> {
-    if !url.starts_with("https://github.com/") {
-        return vec![url.to_string()];
-    }
-    GITHUB_PROXIES
-        .iter()
-        .map(|prefix| format!("{prefix}{url}"))
-        .chain(std::iter::once(url.to_string()))
-        .collect()
-}
-
 async fn fetch_bytes(
     url: &str,
     max_size: u64,
@@ -265,7 +254,7 @@ async fn fetch_bytes(
         .build()
         .map_err(|error| error.to_string())?;
     let mut errors = Vec::new();
-    for candidate in proxy_urls(url) {
+    for (_, candidate) in crate::download_proxy::sources(url) {
         match client.get(&candidate).send().await {
             Ok(response) if response.status().is_success() => {
                 if response
@@ -886,25 +875,18 @@ mod tests {
 
     use super::{
         component_platform, fetch_bytes, fetch_manifest, has_consecutive_standard_characters,
-        has_standard_weapon_in_featured_pool, is_remote_version_newer, proxy_urls, run_self_check,
+        has_standard_weapon_in_featured_pool, is_remote_version_newer, run_self_check,
         OcrScreenshotResult, MAX_COMPONENT_BYTES,
     };
     use crate::commands::gacha::InsertMockGachaRequest;
 
     #[test]
-    fn component_download_sources_match_the_verified_updater_order() {
+    fn component_download_sources_come_from_the_shared_proxy_list() {
         let url = "https://github.com/example/repo/releases/download/v1/file.zip";
-        assert_eq!(
-            proxy_urls(url),
-            vec![
-                format!("https://cors.isteed.cc/{url}"),
-                format!("https://hk.gh-proxy.org/{url}"),
-                format!("https://cdn.gh-proxy.org/{url}"),
-                format!("https://ghproxy.net/{url}"),
-                format!("https://edgeone.gh-proxy.org/{url}"),
-                url.to_string(),
-            ]
-        );
+        let sources = crate::download_proxy::sources(url);
+        assert_eq!(sources[0].0, "gh-proxy.com");
+        assert_eq!(sources[0].1, format!("https://gh-proxy.com/{url}"));
+        assert_eq!(sources.last().unwrap().1, url);
     }
 
     #[test]

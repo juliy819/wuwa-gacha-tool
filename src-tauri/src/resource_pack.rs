@@ -148,6 +148,7 @@ async fn refresh_inner(
     client: &reqwest::Client,
     asset_dir: &Path,
     progress: &std::sync::Mutex<ResourcePackProgress>,
+    generation: u64,
 ) -> Result<(), String> {
     let manifest_bytes = fetch_github_bytes(
         client,
@@ -156,6 +157,7 @@ async fn refresh_inner(
         progress,
         "manifest",
         None,
+        generation,
     )
     .await?;
     let manifest: ResourceManifest = serde_json::from_slice(&manifest_bytes)
@@ -176,6 +178,7 @@ async fn refresh_inner(
         progress,
         "archive",
         Some(&manifest.archive_sha256),
+        generation,
     )
     .await?;
     if archive.len() as u64 != manifest.archive_size {
@@ -479,6 +482,8 @@ async fn fetch_github_bytes(
                 log::info!(target: "app::resource_pack", "event=download_succeeded source={source} bytes={}", bytes.len());
                 return Ok(bytes);
             }
+            // 代理被切换不是这个源“坏了”，直接交回上层重新开始，不要继续换源。
+            Err(error) if error == crate::download_proxy::SWITCHED => return Err(error),
             Err(error) => errors.push(format!("{source}: {error}")),
         }
     }
@@ -490,11 +495,28 @@ async fn fetch_bytes_once(
     url: &str,
     max_size: u64,
     progress: &std::sync::Mutex<ResourcePackProgress>,
+    generation: u64,
 ) -> Result<Vec<u8>, String> {
-    let mut response = tokio::time::timeout(SOURCE_PROBE_TIMEOUT, client.get(url).send())
-        .await
-        .map_err(|_| format!("建连超时（{}s 未响应）", SOURCE_PROBE_TIMEOUT.as_secs()))?
-        .map_err(|error| error.to_string())?;
+    // 建连也按 500ms 切片轮询：用户切代理时不用等探活超时结束。
+    let mut request = Box::pin(client.get(url).send());
+    let started = std::time::Instant::now();
+    let response = loop {
+        match tokio::time::timeout(std::time::Duration::from_millis(500), &mut request).await {
+            Ok(result) => break result.map_err(|error| error.to_string())?,
+            Err(_) => {
+                if crate::download_proxy::generation() != generation {
+                    return Err(crate::download_proxy::SWITCHED.to_string());
+                }
+                if started.elapsed() >= SOURCE_PROBE_TIMEOUT {
+                    return Err(format!(
+                        "建连超时（{}s 未响应）",
+                        SOURCE_PROBE_TIMEOUT.as_secs()
+                    ));
+                }
+            }
+        }
+    };
+    let mut response = response;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
     }
@@ -546,32 +568,6 @@ async fn fetch_bytes_once(
         }
     }
     Ok(bytes)
-}
-
-fn github_download_sources(url: &str) -> Vec<(&'static str, String)> {
-    if !url.starts_with("https://github.com/") {
-        return vec![("原始地址", url.to_string())];
-    }
-    vec![
-        (
-            "cdn.gh-proxy.org",
-            format!("https://cdn.gh-proxy.org/{url}"),
-        ),
-        ("hk.gh-proxy.org", format!("https://hk.gh-proxy.org/{url}")),
-        (
-            "cors.isteed.cc",
-            format!(
-                "https://cors.isteed.cc/{}",
-                url.trim_start_matches("https://")
-            ),
-        ),
-        ("ghproxy.net", format!("https://ghproxy.net/{url}")),
-        (
-            "edgeone.gh-proxy.org",
-            format!("https://edgeone.gh-proxy.org/{url}"),
-        ),
-        ("GitHub 官方", url.to_string()),
-    ]
 }
 
 fn update_progress(
@@ -674,23 +670,6 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
-    }
-
-    #[test]
-    fn download_sources_match_the_verified_updater_order() {
-        let url = "https://github.com/example/repo/releases/download/v1/file.zip";
-        let sources = github_download_sources(url);
-        assert_eq!(
-            sources.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            vec![
-                "cdn.gh-proxy.org",
-                "hk.gh-proxy.org",
-                "cors.isteed.cc",
-                "ghproxy.net",
-                "edgeone.gh-proxy.org",
-                "GitHub 官方",
-            ]
-        );
     }
 
     /// 大文件下载的超时策略回归：不能有“整请求总时限”把慢但在下完的源掐掉。
@@ -888,7 +867,9 @@ mod tests {
         // 之前这里用 30s 总超时的客户端，必然下不完（这也是它一直失效的原因）。
         let client = download_client();
         let progress = std::sync::Mutex::new(ResourcePackProgress::default());
-        refresh_inner(client, &root, &progress).await.unwrap();
+        refresh_inner(client, &root, &progress, crate::download_proxy::generation())
+            .await
+            .unwrap();
         let catalog = load_catalog(&root).unwrap().unwrap();
         assert!(catalog.resources.len() >= 100);
         assert!(catalog.icons.len() >= 100);
@@ -912,6 +893,7 @@ mod tests {
             &progress,
             "manifest",
             None,
+            crate::download_proxy::generation(),
         )
         .await
         .is_err());

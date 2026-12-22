@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { CharacterPullInsight, ClearRecordsResult, CloudSyncApplyResult, CloudSyncEnvelope, DeleteMockResult, GachaImportPreview, GachaImportResult, GachaInsights, GachaRecord, GachaResource, GachaStats, GameDirValidation, GameSettings, HomeOverview, InsertMockGachaRequest, OcrComponentStatus, OcrComponentUpdate, OcrImportResult, OcrScreenshotResult, OneDriveDeviceLogin, OneDriveLoginPollStatus, OneDriveStatus, OneDriveSyncResult, PoolBoundaryStatus, RecordSummary, ResourceAcquisitionInsight, UpdateMockGachaRequest, ResourcePackStatus, LogPathEntry } from '../types';
+import type { CharacterPullInsight, ClearRecordsResult, CloudSyncApplyResult, CloudSyncEnvelope, DeleteMockResult, DownloadProxySettings, GachaImportPreview, GachaImportResult, GachaInsights, GachaRecord, GachaResource, GachaStats, GameDirValidation, GameSettings, HomeOverview, InsertMockGachaRequest, OcrComponentStatus, OcrComponentUpdate, OcrImportResult, OcrScreenshotResult, OneDriveDeviceLogin, OneDriveLoginPollStatus, OneDriveStatus, OneDriveSyncResult, PoolBoundaryStatus, RecordSummary, ResourceAcquisitionInsight, UpdateMockGachaRequest, ResourcePackStatus, LogPathEntry } from '../types';
 
 export const gachaApi = {
   openLogDirectory: (): Promise<string> => {
@@ -35,6 +35,8 @@ export const gachaApi = {
 
   getResourcePackStatus: (): Promise<ResourcePackStatus> => invoke('get_resource_pack_status'),
   refreshResourcePack: (): Promise<ResourcePackStatus> => invoke('refresh_resource_pack'),
+  getDownloadProxy: (): Promise<DownloadProxySettings> => invoke('get_download_proxy'),
+  setDownloadProxy: (proxy: string | null): Promise<DownloadProxySettings> => invoke('set_download_proxy', { proxy }),
 
   getGachaResources: (): Promise<GachaResource[]> => {
     return invoke('get_gacha_resources');

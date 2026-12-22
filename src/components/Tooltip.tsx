@@ -154,6 +154,13 @@ export default function Tooltip({ children, content, className = '', contentClas
     show();
   }, [show]);
 
+  /*
+   * 默认单行（whitespace-nowrap），但调用方显式传入 whitespace-* 时必须让它生效：
+   * 两个工具类同时存在时，谁生效只取决于 Tailwind 生成顺序，跟 className 书写顺序无关，
+   * 所以这里在检测到显式声明时不再输出默认的 nowrap，长文案才能按 max-w 正常换行。
+   */
+  const hasExplicitWhitespace = /(?:^|\s)!?whitespace-/.test(contentClassName);
+
   return (
     <>
       <div
@@ -171,7 +178,7 @@ export default function Tooltip({ children, content, className = '', contentClas
         <div
           ref={tooltipRef}
           role="tooltip"
-          className={`fixed z-tooltip pointer-events-none px-3 py-2 rounded-lg glass-card text-xs shadow-xl whitespace-nowrap ${contentClassName}`}
+          className={`fixed z-tooltip pointer-events-none px-3 py-2 rounded-lg glass-card text-xs shadow-xl ${hasExplicitWhitespace ? '' : 'whitespace-nowrap'} ${contentClassName}`}
           style={{ top: pos.top, left: pos.left }}
         >
           {content}
