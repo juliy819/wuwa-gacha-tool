@@ -2208,7 +2208,7 @@ time { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zer
 .records-confidence-note svg { flex: none; color: #c9ab78; }
 .records-confidence-note b { color: #d8bd84; font-weight: 600; }
 
-.records-view-stage { isolation: isolate; scroll-padding-block: 12px; }
+.records-view-stage { isolation: isolate; scroll-padding-block: 12px; overflow-anchor: none; }
 .records-scroll-tail { height: 12px; pointer-events: none; }
 .record-pity-progress-fill {
   background-image: repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.16) 0 4px, transparent 4px 9px);

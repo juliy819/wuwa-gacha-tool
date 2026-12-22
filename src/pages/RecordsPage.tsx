@@ -1,4 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -819,14 +820,40 @@ export default function RecordsPage() {
     setPityRange(null);
   };
 
+  // 可预览：与弹窗原有的可点击条件保持一致，五星且非“UP角色池”歪出的记录才可查看获取追踪
+  const isPreviewableRecord = (record: GachaRecord) => record.quality_level === QUALITY.FIVE_STAR
+    && !(record.is_off_rate && record.card_pool_group === 'UP角色池')
+    && acquisitionInsights.some((item) => item.pool_type === record.card_pool_type && item.resource_id === record.resource_id);
+
   const openAcquisition = (record: GachaRecord) => {
-    if (record.quality_level !== QUALITY.FIVE_STAR || (record.is_off_rate && record.card_pool_group === 'UP角色池')) return;
+    if (!isPreviewableRecord(record)) return;
     const insight = acquisitionInsights.find((item) => item.pool_type === record.card_pool_type && item.resource_id === record.resource_id);
     if (!insight) return;
     setSelectedAcquisition(insight);
     setAcquisitionView('single');
     setSelectedAcquisitionRecordId(record.id ?? null);
   };
+
+  // 弹窗外侧的跨条目切换：按当前筛选与排序顺序遍历 item（同卡池同资源只算一条），自动跳过不可预览的记录
+  const previewableItems = useMemo(() => {
+    const seen = new Set<string>();
+    const items: GachaRecord[] = [];
+    filteredRecords.forEach(({ record }) => {
+      if (!isPreviewableRecord(record)) return;
+      const key = `${record.card_pool_type}::${record.resource_id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      items.push(record);
+    });
+    return items;
+  }, [acquisitionInsights, filteredRecords]);
+  const previewIndex = useMemo(() => {
+    if (!acquisitionAnchor) return -1;
+    const key = `${acquisitionAnchor.pool_type}::${acquisitionAnchor.resource_id}`;
+    return previewableItems.findIndex((record) => `${record.card_pool_type}::${record.resource_id}` === key);
+  }, [acquisitionAnchor, previewableItems]);
+  const previewPrevious = previewIndex > 0 ? previewableItems[previewIndex - 1] : null;
+  const previewNext = previewIndex >= 0 && previewIndex < previewableItems.length - 1 ? previewableItems[previewIndex + 1] : null;
 
   const pairedResourceId = acquisitionAnchor
     ? getPairedResourceId(resources, acquisitionAnchor.resource_id, acquisitionAnchor.resource_type)
@@ -1597,10 +1624,42 @@ export default function RecordsPage() {
         </div>
       </Modal>
 
+      {selectedAcquisition !== null && (previewPrevious || previewNext) && createPortal(
+        <>
+          {previewPrevious && (
+            <div className="pointer-events-none fixed inset-y-0 left-1.5 z-popover flex items-center">
+              <button
+                type="button"
+                onClick={() => openAcquisition(previewPrevious)}
+                aria-label="上一条可查看记录"
+                title={`上一条：${previewPrevious.name}`}
+                className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.12] bg-[#242424]/90 text-wave shadow-overlay backdrop-blur transition-colors hover:border-white/[0.22] hover:text-tide active:bg-[#3f3f3f] active:text-tide"
+              >
+                <ResonanceIcon kind="previous" size={18} />
+              </button>
+            </div>
+          )}
+          {previewNext && (
+            <div className="pointer-events-none fixed inset-y-0 right-1.5 z-popover flex items-center">
+              <button
+                type="button"
+                onClick={() => openAcquisition(previewNext)}
+                aria-label="下一条可查看记录"
+                title={`下一条：${previewNext.name}`}
+                className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.12] bg-[#242424]/90 text-wave shadow-overlay backdrop-blur transition-colors hover:border-white/[0.22] hover:text-tide active:bg-[#3f3f3f] active:text-tide"
+              >
+                <ResonanceIcon kind="next" size={18} />
+              </button>
+            </div>
+          )}
+        </>,
+        document.body,
+      )}
+
       <Modal
         open={selectedAcquisition !== null}
         onClose={() => setSelectedAcquisition(null)}
-        className="max-w-4xl border-white/[0.10] bg-[#242424]"
+        className="max-w-[min(56rem,calc(100vw-120px))] border-white/[0.10] bg-[#242424]"
         labelledBy="acquisition-trace-title"
       >
         {selectedAcquisition && (

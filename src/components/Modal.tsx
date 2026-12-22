@@ -90,7 +90,8 @@ export default function Modal({
     <AnimatePresence
       initial={false}
       onExitComplete={() => {
-        if (previouslyFocusedRef.current?.isConnected) previouslyFocusedRef.current.focus();
+        // 恢复焦点不应带动滚动，否则会打断外部的定位跳转
+        if (previouslyFocusedRef.current?.isConnected) previouslyFocusedRef.current.focus({ preventScroll: true });
         previouslyFocusedRef.current = null;
       }}
     >
