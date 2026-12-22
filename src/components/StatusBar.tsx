@@ -72,28 +72,28 @@ export default function StatusBar() {
 
   return (
     <div
-      className="app-status-bar flex items-center justify-between gap-4 px-6 py-1.5 text-xs text-wave"
+      className="app-status-bar flex items-center justify-between gap-4 overflow-hidden px-6 py-1.5 text-xs text-wave"
     >
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span>Wuwa Gacha Tool{appVersion && ` v${appVersion}`}</span>
+      <div className="flex min-w-0 items-center gap-x-4 whitespace-nowrap">
+        <span className="shrink-0">Wuwa Gacha Tool{appVersion && <span className="max-[1120px]:hidden"> v{appVersion}</span>}</span>
 
         {activePlayerId && (
           <>
-            <span className="h-3 w-px bg-white/10" />
-            <span className="flex items-center gap-1.5">
+            <span className="h-3 w-px shrink-0 bg-white/10" />
+            <span className="flex shrink-0 items-center gap-1.5">
               <ResonanceIcon kind="user" size={12} className="text-[#8fc8be]" />
               <span className="tabular-nums text-tide-dim">UID {displayUid(activePlayerId)}</span>
             </span>
             {activeRecordCount > 0 && (
               <>
-                <span className="h-3 w-px bg-white/10" />
-                <span>{activeRecordCount.toLocaleString()} 条记录</span>
+                <span className="h-3 w-px shrink-0 bg-white/10" />
+                <span className="shrink-0">{activeRecordCount.toLocaleString()} 条记录</span>
               </>
             )}
             {recordRange && (
               <>
-                <span className="h-3 w-px bg-white/10" />
-                <span className="flex items-center gap-1.5">
+                <span className="h-3 w-px shrink-0 bg-white/10 max-[1120px]:hidden" />
+                <span className="flex shrink-0 items-center gap-1.5 max-[1120px]:hidden">
                   <ResonanceIcon kind="calendar" size={12} className="text-[#8fc8be]" />
                   <span className="tabular-nums text-tide-dim">{recordRange}</span>
                 </span>
@@ -101,9 +101,9 @@ export default function StatusBar() {
             )}
             {lastImported && palette && (
               <>
-                <span className="h-3 w-px bg-white/10" />
+                <span className="h-3 w-px shrink-0 bg-white/10" />
                 <span
-                  className={`flex items-center gap-1.5 ${lastImported.freshness !== 'fresh' ? palette.text : ''}`}
+                  className={`flex shrink-0 items-center gap-1.5 ${lastImported.freshness !== 'fresh' ? palette.text : ''}`}
                   title={lastImported.freshness !== 'fresh' ? palette.hint : undefined}
                 >
                   <ResonanceIcon
@@ -111,7 +111,7 @@ export default function StatusBar() {
                     size={12}
                     className={lastImported.freshness === 'fresh' ? 'text-[#c9ab78]' : palette.icon}
                   />
-                  <span>最近同步</span>
+                  <span className="max-[1040px]:hidden">最近同步</span>
                   <span
                     className={`tabular-nums ${lastImported.freshness === 'fresh' ? 'text-tide-dim' : palette.text}`}
                   >
@@ -137,7 +137,7 @@ export default function StatusBar() {
           </>
         )}
       </div>
-      <div className="flex items-center gap-4">
+      <div className="flex shrink-0 items-center gap-4 whitespace-nowrap">
         <span className={cloudSyncStatus.state === 'error' ? 'text-[#d99a9a]' : cloudSyncStatus.state === 'updated' ? 'text-[#8fc8be]' : 'text-wave'} title={cloudSyncStatus.updatedAt ? new Date(cloudSyncStatus.updatedAt).toLocaleString() : undefined}>
           <ResonanceIcon kind="sync" size={12} className="mr-1 inline-block" />{cloudSyncStatus.message}
         </span>
