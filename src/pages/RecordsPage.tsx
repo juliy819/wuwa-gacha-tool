@@ -69,6 +69,23 @@ const GRID_ROWS_PER_PAGE = 5;
 const GRID_MIN_ITEM_WIDTH = 112;
 const GRID_GAP = 10;
 const GRID_HORIZONTAL_PADDING = 24;
+
+/** 宫格分页区间：垫抽卡占一格，因此它所在的那一页容量少一格。降序时垫抽在首页，升序时在末页。 */
+function gridPageRange(page: number, total: number, pageSize: number, pityCell: boolean, isDesc: boolean) {
+  if (!pityCell) {
+    const start = (page - 1) * pageSize;
+    return { start, end: Math.min(start + pageSize, total) };
+  }
+  const start = isDesc ? Math.max(0, (page - 1) * pageSize - 1) : (page - 1) * pageSize;
+  const capacity = isDesc && page <= 1 ? pageSize - 1 : pageSize;
+  return { start, end: Math.min(start + capacity, total) };
+}
+
+/** 记录在宫格中的页码：降序时首页被垫抽卡占掉一格，需要整体后移一位。 */
+function gridPageOfRecord(recordIndex: number, pageSize: number, pityCell: boolean, isDesc: boolean) {
+  return Math.floor((recordIndex + (pityCell && isDesc ? 1 : 0)) / pageSize) + 1;
+}
+
 const RECORD_PREFERENCES_KEY = 'wuwa-record-preferences-v1';
 const LIMITED_ROLE_POOL_TYPES = new Set(['1', '8', '10', '12']);
 const DEFAULT_RECORD_PREFERENCES: RecordPreferences = {
@@ -515,10 +532,9 @@ export default function RecordsPage() {
     return stats.currentPity;
   }, [activePoolType, poolStats]);
 
-  // 宫格模式下，如果有垫抽卡片，需要预留一个位置，保证最后一行能排满
-  const gridItemsPerPage = gridColumns * GRID_ROWS_PER_PAGE - (activePoolCurrentPity !== null ? 1 : 0);
-
-  const effectiveItemsPerPage = viewMode === 'grid' ? gridItemsPerPage : itemsPerPage;
+  // 宫格按“格子”分页：垫抽卡片占用一个格子，只让它所在的那一页少放一条记录，其余页保持整行排满
+  const gridPageSize = gridColumns * GRID_ROWS_PER_PAGE;
+  const pityOccupiesGridCell = viewMode === 'grid' && activePoolCurrentPity !== null;
 
   const activePoolTrailingOffRate = useMemo<RecordWithPity | null>(() => {
     if (activePoolType === 'all' || !LIMITED_ROLE_POOL_TYPES.has(activePoolType)) return null;
@@ -532,11 +548,11 @@ export default function RecordsPage() {
 
   useEffect(() => {
     const previousPageSize = previousGridPageSizeRef.current;
-    if (viewMode === 'grid' && previousPageSize !== gridItemsPerPage) {
-      setCurrentPage((page) => Math.floor(((page - 1) * previousPageSize) / gridItemsPerPage) + 1);
+    if (viewMode === 'grid' && previousPageSize !== gridPageSize) {
+      setCurrentPage((page) => Math.floor(((page - 1) * previousPageSize) / gridPageSize) + 1);
     }
-    previousGridPageSizeRef.current = gridItemsPerPage;
-  }, [gridItemsPerPage, viewMode]);
+    previousGridPageSizeRef.current = gridPageSize;
+  }, [gridPageSize, viewMode]);
 
   const filteredRecords = useMemo(() => {
     const normalizedQuery = deferredQuery.trim().toLocaleLowerCase();
@@ -626,27 +642,46 @@ export default function RecordsPage() {
 
   const lowerBoundCount = filteredRecords.filter(({ isLowerBound, record }) => isLowerBound && record.quality_level === QUALITY.FIVE_STAR).length;
   const pagedList = useMemo(() => {
-    const totalPages = Math.max(1, Math.ceil(filteredRecords.length / effectiveItemsPerPage));
+    const total = filteredRecords.length;
+    if (viewMode === 'grid') {
+      const totalPages = Math.max(1, Math.ceil((total + (pityOccupiesGridCell ? 1 : 0)) / gridPageSize));
+      const safeCurrentPage = Math.min(currentPage, totalPages);
+      const { start, end } = gridPageRange(safeCurrentPage, total, gridPageSize, pityOccupiesGridCell, sortOrder === 'desc');
+      return {
+        total,
+        totalPages,
+        safeCurrentPage,
+        pageItems: filteredRecords.slice(start, end),
+        rangeStart: end > start ? start + 1 : 0,
+        rangeEnd: end > start ? end : 0,
+      };
+    }
+    const totalPages = Math.max(1, Math.ceil(total / itemsPerPage));
     const safeCurrentPage = Math.min(currentPage, totalPages);
-    const start = (safeCurrentPage - 1) * effectiveItemsPerPage;
+    const start = (safeCurrentPage - 1) * itemsPerPage;
     return {
-      total: filteredRecords.length,
+      total,
       totalPages,
       safeCurrentPage,
-      pageItems: filteredRecords.slice(start, start + effectiveItemsPerPage),
+      pageItems: filteredRecords.slice(start, start + itemsPerPage),
+      rangeStart: total > 0 ? start + 1 : 0,
+      rangeEnd: Math.min(start + itemsPerPage, total),
     };
-  }, [filteredRecords, currentPage, effectiveItemsPerPage]);
+  }, [filteredRecords, currentPage, gridPageSize, itemsPerPage, pityOccupiesGridCell, sortOrder, viewMode]);
   const featuredPagedList = useMemo(() => {
-    const totalPages = Math.max(1, Math.ceil(featuredListRows.length / effectiveItemsPerPage));
+    const total = featuredListRows.length;
+    const totalPages = Math.max(1, Math.ceil(total / itemsPerPage));
     const safeCurrentPage = Math.min(currentPage, totalPages);
-    const start = (safeCurrentPage - 1) * effectiveItemsPerPage;
+    const start = (safeCurrentPage - 1) * itemsPerPage;
     return {
-      total: featuredListRows.length,
+      total,
       totalPages,
       safeCurrentPage,
-      pageItems: featuredListRows.slice(start, start + effectiveItemsPerPage),
+      pageItems: featuredListRows.slice(start, start + itemsPerPage),
+      rangeStart: total > 0 ? start + 1 : 0,
+      rangeEnd: Math.min(start + itemsPerPage, total),
     };
-  }, [currentPage, effectiveItemsPerPage, featuredListRows]);
+  }, [currentPage, featuredListRows, itemsPerPage]);
   const canShowFeaturedGrouping = viewMode === 'list'
     && (activePoolType === 'all' || LIMITED_ROLE_POOL_TYPES.has(activePoolType));
   const showingFeaturedAcquisitions = canShowFeaturedGrouping && listGrouping === 'featured';
@@ -709,8 +744,10 @@ export default function RecordsPage() {
       setPendingTarget(null);
       return;
     }
-    setCurrentPage(Math.floor(targetIndex / effectiveItemsPerPage) + 1);
-  }, [addToast, effectiveItemsPerPage, filteredRecords, pendingTarget]);
+    setCurrentPage(viewMode === 'grid'
+      ? gridPageOfRecord(targetIndex, gridPageSize, pityOccupiesGridCell, sortOrder === 'desc')
+      : Math.floor(targetIndex / itemsPerPage) + 1);
+  }, [addToast, filteredRecords, gridPageSize, itemsPerPage, pityOccupiesGridCell, pendingTarget, sortOrder, viewMode]);
 
   useEffect(() => {
     const targetId = pendingTarget?.recordId;
@@ -1488,7 +1525,7 @@ export default function RecordsPage() {
                 )}
                 <div className="ml-auto flex items-center gap-3 text-xs text-wave">
                   <span>
-                    {(activePagedList.safeCurrentPage - 1) * effectiveItemsPerPage + 1}-{Math.min(activePagedList.safeCurrentPage * effectiveItemsPerPage, activePagedList.total)}，共 {activePagedList.total} 条
+                    {activePagedList.rangeStart > 0 && `${activePagedList.rangeStart}-${activePagedList.rangeEnd}，`}共 {activePagedList.total} 条
                   </span>
                   <div className="flex items-center gap-1">
                     <button onClick={() => setCurrentPage(1)} disabled={activePagedList.safeCurrentPage <= 1} className="flex h-7 w-7 items-center justify-center rounded-md text-wave hover:bg-white/[0.05] hover:text-tide disabled:cursor-not-allowed disabled:opacity-30" aria-label="第一页" title="第一页"><ChevronsLeft size={14} /></button>
