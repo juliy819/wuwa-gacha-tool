@@ -1288,7 +1288,7 @@ export default function RecordsPage() {
                           <div className="w-28 min-w-0 shrink-0">
                             <div className="flex items-center gap-1.5">
                               <div className="truncate text-sm text-tide" title={row.target.name}>{row.target.name}</div>
-                              {offRateCount > 0 ? <span className="shrink-0 rounded border border-[#d84848]/25 bg-[#d84848]/[0.08] px-1 py-0.5 text-[9px] text-[#d99a9a]">含 {offRateCount} 歪</span> : null}
+                              {offRateCount > 0 ? <span className="shrink-0 rounded border border-[#d84848]/25 bg-[#d84848]/[0.08] px-1 py-0.5 text-[9px] text-[#d99a9a]">歪</span> : null}
                             </div>
                             <div className="mt-0.5 text-[10px] tabular-nums text-wave">{row.target.time.slice(0, 10)}</div>
                           </div>
